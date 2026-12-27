@@ -6,7 +6,9 @@ faults, and one fault with its text and state. Russian when the CIC's menus are 
 
 - **Read only.** Two requests exist, `1A 80` and `18 02 FF FF` (`dg_request_ok` in `src/dg_moip.h`). No clearing.
 - **Only on a button press.** Nothing is sent at start, when a page opens, or in the background.
-- Status: checked on a PC only. Whether an E60's gateway (KGM) passes the requests on to PT-CAN is not known yet.
+- Status: stopped. In an E60 with a retrofitted CIC High (23 Dec 2026) the units on K-CAN answered; the engine, the gearbox
+  and the DSC did not, from any of the tester addresses tried, with the engine running. The gateway (KGM) probably does not
+  pass the requests on; that was not measured on the bus.
 
 | Path | |
 |---|---|

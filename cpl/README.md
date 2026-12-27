@@ -97,16 +97,18 @@ T2UB Nano. Other RTL8821CU Wi-Fi + Bluetooth dongles should work but are unteste
 
 See [`CPLSET/buttons.txt`](stick/CPLSET/buttons.txt) on the USB stick. Defaults:
 
-- **iDrive controller** (active while CarPlay is on screen and not under camera/PDC): `menu` (default `home`), `option` (`cic_home`), `media` / `cd` (`now_playing`), `radio` (`stock`), `tel` (`phone`), `nav` (`maps`), `back` (`back`), `knob` (turned: `knob`), `knob_press` (`select`), `tilt_up` / `tilt_down` / `tilt_left` / `tilt_right` (`pan`).
+- **iDrive controller** (active while CarPlay is on screen and not under camera/PDC): `menu` (default `home`), `menu_hold` (MENU held 0.7 s or longer: `cic_home` in the stick's `buttons.txt`, see below), `option` (`cic_home`), `media` / `cd` (`now_playing`), `radio` (`stock`), `tel` (`phone`), `nav` (`maps`), `back` (`back`), `knob` (turned: `knob`), `knob_press` (`select`), `tilt_up` / `tilt_down` / `tilt_left` / `tilt_right` (`pan`).
 - **Steering wheel / center stack**: `mfl_voice` / `ptt` (`siri`), `mfl_tel` (`call`), `mfl_skip` (`skip`), `panel_skip` (`skip`), and on F-series wheels `mfl_wheel` / `wheel` (scroll wheel turned: `skip`, one track a flick), `mfl_wheel_press` / `wheel_press` (short push: `play_pause`), `mfl_wheel_hold` / `wheel_hold` (held 0.7 s or longer, sent on the release: `stock`, nothing).
 - **Two-way inputs** (`mfl_skip`, `panel_skip`, `mfl_wheel`, `knob`) take `skip`, `knob` (CarPlay's knob, to scroll through lists and icons) or `stock`. `mfl_wheel_inverted=1` (default `0`) turns the scroll wheel the other way round (`skip`: up = next, down = previous; `knob`: the knob turns the other way); `mfl_wheel_up` / `mfl_wheel_down` set on their own are not swapped. Each direction can also have a single action of its own: `mfl_skip_next`, `mfl_skip_prev`, `panel_skip_next`, `panel_skip_prev`, `mfl_wheel_up`, `mfl_wheel_down`, `knob_left`, `knob_right`.
-- **Single actions**: `stock` (pass through to CIC; nothing at all for `back`, `knob`, `knob_press`, `tilt_*`, `mfl_wheel_hold` and for one direction of an input CarPlay uses), `home`, `back`, `select` (the knob's push), `knob_left` / `knob_right` (one step), `pan` (`tilt_*` only), `cic_home` (leave CarPlay to CIC Main Menu), `maps`, `now_playing`, `phone`, `music`, `siri`, `play_pause`, `play`, `pause`, `next`, `prev`, `call` (answer/end active call even when hidden, else CarPlay Phone), `call_only` (answer/end calls, else stock CIC), `call_accept`, `call_end`, `mute`.
+- **Single actions**: `stock` (pass through to CIC; nothing at all for `back`, `knob`, `knob_press`, `tilt_*`, `mfl_wheel_hold` and for one direction of an input CarPlay uses; no hold for `menu_hold`), `home`, `back`, `select` (the knob's push), `knob_left` / `knob_right` (one step), `pan` (`tilt_*` only), `cic_home` (leave CarPlay to CIC Main Menu), `maps`, `now_playing`, `phone`, `music`, `siri`, `play_pause`, `play`, `pause`, `next`, `prev`, `call` (answer/end active call even when hidden, else CarPlay Phone), `call_only` (answer/end calls, else stock CIC), `call_accept`, `call_end`, `mute`.
 
 The skip keys and the scroll wheel are CarPlay's alone while it can act on their actions (the car does not react to them then), and the car's otherwise: `skip` and the other media actions need CarPlay audio to be the source, `knob` and most others need CarPlay on screen.
 
 The scroll wheel as the iDrive knob: `mfl_wheel=knob`, `mfl_wheel_press=select`, `mfl_wheel_hold=back`.
 
-If `CHmiApplicationManager` cannot be resolved at runtime, `menu` and any `cic_home` binding stay stock CIC so you cannot be stranded without a CIC Main Menu button.
+MENU short and held: with `menu_hold` set (the stick's `buttons.txt` has `menu=home`, `menu_hold=cic_home`), MENU does nothing on the press and acts when it is let go: sooner than 0.7 s it does `menu` (CarPlay Home), held longer it does `menu_hold` (back to the CIC Main Menu, CarPlay audio keeps playing). `menu_hold=stock`, or a `buttons.txt` without the line, keeps MENU acting on the press as before. `menu_hold` needs `menu` set to something other than `stock`.
+
+If `CHmiApplicationManager` cannot be resolved at runtime, `menu` (and so `menu_hold`) and any `cic_home` binding stay stock CIC so you cannot be stranded without a CIC Main Menu button.
 
 ## Dark mode
 
@@ -157,7 +159,7 @@ it, and `switches.list` itself stays on the stick. `CPLINSTALL.TXT` lists each f
 removed as `SWITCH_REMOVED`.
 
 Most files are only ever copied: a stick without one leaves the CIC's copy as it is. `nosvs.on` and the files named in
-`switches.list` (the stick names `maxfps.txt` and `autostart.off`) follow the stick both ways: one the stick does not
+`switches.list` (the stick names `maxfps.txt`, `autostart.off` and the five files of the head-up display) follow the stick both ways: one the stick does not
 have is removed from the CIC, but not `nosvs.on` on a CIC without the voice control FSC (see its row).
 
 | File | What it sets | No file on the CIC |
@@ -172,6 +174,11 @@ have is removed from the CIC, but not `nosvs.on` on a CIC without the voice cont
 | `popups.on` | [CIC messages over CarPlay](#cic-messages-over-carplay) | off |
 | `apnnav.on` | the experimental navigation prompts on Asian CICs, see [Troubleshooting](#troubleshooting) | off |
 | `nosvs.on` | makes the CIC act as if its voice control FSC (`00170001.swt`) were there; the `SVS` coding is still needed. The installer creates it by itself on a CIC without that file (`CPLINSTALL.TXT`: `SVS_FSC_MISSING`, then `SWITCH_AUTO nosvs.on`, or `SWITCH_KEEP nosvs.on` when an empty one is there already) | off |
+| `arrows.on` | [turns on the head-up display](#turns-on-the-head-up-display-e60) (this fork) | off |
+| `arrows-street.on` | with it: the street's name too | no street |
+| `arrows-bar.off` | with it: no bar before the turn | the bar |
+| `arrows-test.on` | with it: seven test pictures of 5 s each, once per CIC start, only while the car stands and no route runs | off |
+| `hudinfo.on` | writes the display's state to `plugin.log`; without `arrows.on` nothing is drawn | off |
 | `switches.list` | file names, one per line, that follow the stick both ways as above. Without it `maxfps.txt` and `autostart.off` are not copied at all | (stays on the stick) |
 
 The install menu's **Config** also sets Auto-open, `drive.txt`, `offdelay.txt` and `apnnav.on`, on the CIC and on the
@@ -179,6 +186,24 @@ stick ([install menu](../com/instmenu/README.md)). `name.txt`, `drive.txt`, `max
 `buttons.txt` are read at each Connect. A value the code does not take (outside its range, or a name with other
 characters) counts as no file on the CIC; the installer copies it anyway. `dark.txt` ([Dark mode](#dark-mode)) is set on
 the CIC only; the installer never touches it.
+
+## Turns on the head-up display (E60)
+
+*In this fork only.* The phone's next turn on BMW's own head-up display: the arrow, the distance, the street turned into
+and the bar before the turn. Off by default: put empty files `arrows.on` and, for the street, `arrows-street.on` in
+`CPLSET/` on the stick before installing.
+
+- **Cars:** used in an E60 with a retrofitted CIC High and option 610, HmiMain `B1107-501-1121A`. The addresses of
+  `B1107-501-1123B` and `1123S` are there too, not tried in a car. Any other build draws nothing: the code used is checked by
+  checksums first.
+- **Navigation apps:** the phone sends the turns (iAP2 route guidance), so it depends on the app. Yandex Navigator works. It
+  gave the Russian street names reliably once the iPhone's language and region were Russian and its offline maps were
+  loaded again.
+- **BMW's own guidance goes first:** nothing is drawn while it runs, or without a route on the phone.
+- Street names are never written to the logs.
+
+The parser's checks are in `tests/test_guidance.c`. The work builds on upstream pull requests 36 (m-zeb) and 207 (FullBashes),
+which draw in the instrument cluster.
 
 ## CIC messages over CarPlay
 
