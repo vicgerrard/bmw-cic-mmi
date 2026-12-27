@@ -1,0 +1,67 @@
+<?xml version='1.0' encoding='utf-8'?>
+<!-- IDs must match DGPlugin.cpp. The texts here are what shows until the plugin has sent its own. -->
+<pluginApps>
+  <pluginApp applicationType="VehicleInformation" applicationWeight="0" text="Diagnostics">
+    <actions>
+      <raAction id="301" />
+      <raAction id="302" />
+      <raAction id="303" />
+      <raAction id="304" />
+      <hmiAction id="311" target="30" />
+      <hmiAction id="312" target="40" />
+    </actions>
+    <models>
+      <raDataModel id="200" />
+      <raDataModel id="201" />
+      <raDataModel id="202" />
+      <raDataModel id="203" />
+      <raListModel id="210" />
+      <raDataModel id="220" />
+      <raDataModel id="221" />
+      <raDataModel id="222" />
+      <raListModel id="223" />
+      <raDataModel id="230" />
+      <raDataModel id="231" modelType="Info" />
+      <raDataModel id="232" />
+      <raDataModel id="233" />
+      <raDataModel id="234" />
+    </models>
+    <hmiStates>
+      <hmiState id="20" text="Diagnostics" textModel="200">
+        <components>
+          <button id="21" action="301" text="Read faults" model="201" />
+          <label id="22" text="" model="202">
+            <properties><property id="2" value="false" /></properties>
+          </label>
+          <label id="23" text="" model="203">
+            <properties><property id="2" value="false" /></properties>
+          </label>
+          <separator id="24" />
+          <list id="25" model="210" action="302" />
+        </components>
+      </hmiState>
+      <hmiState id="30" text="Control unit" textModel="220">
+        <components>
+          <button id="31" action="303" text="Read again" model="222" />
+          <label id="32" text="" model="221">
+            <properties><property id="2" value="false" /></properties>
+          </label>
+          <separator id="33" />
+          <list id="34" model="223" action="304" />
+        </components>
+      </hmiState>
+      <hmiState id="40" text="Fault" textModel="230">
+        <components>
+          <label id="41" text="" model="231" />
+          <label id="42" text="" model="232" />
+          <label id="43" text="" model="233" />
+          <label id="44" text="" model="234" />
+        </components>
+      </hmiState>
+    </hmiStates>
+    <events>
+      <actionEvent id="401" action="311" />
+      <actionEvent id="402" action="312" />
+    </events>
+  </pluginApp>
+</pluginApps>
