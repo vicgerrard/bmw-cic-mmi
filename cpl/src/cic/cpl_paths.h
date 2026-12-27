@@ -433,4 +433,22 @@ struct cpl_location {
   unsigned char minute;
   unsigned char second;
 };
+
+/* The phone's route in BMW's head-up display (hud_out.h). Both are switches: off without their file. */
+#define CPL_ARROWS_ON CPL_DIR "/arrows.on"   /* the next turn's arrow and distance */
+#define CPL_ARROWS_STREET_ON CPL_DIR "/arrows-street.on" /* with it: the street's name too */
+#define CPL_ARROWS_BAR_OFF CPL_DIR "/arrows-bar.off" /* with it: no bar beside the distance */
+#define CPL_ARROWS_TEST_ON CPL_DIR "/arrows-test.on" /* with it: pictures without a route, once, while the car stands */
+#define CPL_HUDINFO_ON CPL_DIR "/hudinfo.on" /* only looks and writes down what it found; nothing is sent */
+
+/* The next maneuver, cicplay_guidance(). type: its kind as the phone numbers it; angle: the way out, clockwise from
+ * straight on; unit: 0 km, 1 mi, 2 m, 3 yd, 4 ft, -1 none. The road's name is never written to a log. */
+struct cpl_guidance {
+    int active, type, has_angle, angle, left_hand, unit;
+    int fresh;                /* 0: the distance is still the last maneuver's */
+    unsigned metres;
+    char distance[12];        /* as the phone shows it */
+    char road[65];            /* the street to turn into, UTF-8; "": the phone names none */
+};
+
 #endif

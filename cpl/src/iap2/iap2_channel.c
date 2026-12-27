@@ -168,6 +168,7 @@ static void link_trace(void *user, const char *line)
 static int is_periodic_message(uint16_t id)
 {
     return id == IAP2_MSG_NOW_PLAYING_UPDATE ||
+           id == IAP2_MSG_ROUTE_GUIDANCE_UPDATE || /* 20..40 a second while an app guides; cicplay.c sums them up */
            id == IAP2_MSG_LOCATION_INFORMATION ||
            id == IAP2_MSG_POWER_UPDATE;
 }

@@ -22,6 +22,7 @@ int open(const char*, int, ...);
 int write(int, const void*, unsigned int);
 int close(int);
 int read(int, void*, unsigned int);
+long lseek(int, long, int);
 int fsync(int);
 int unlink(const char*);
 int rename(const char*, const char*);
@@ -138,6 +139,7 @@ int cicplay_l1_arm(int (*)(int));
 int cicplay_l1_auto_end(void);
 int cicplay_take_request_ui(void);
 int cicplay_call_state(void);
+int cicplay_guidance(struct cpl_guidance*);
 void cicplay_night(int);
 void cicplay_screen_visible(int);
 }
@@ -749,6 +751,9 @@ static const IbaProfile* iba_profile_select() {
 static int auto_busy_control();
 static void auto_tick(void*);
 static void dark_tick(long);
+static void hud_tick(long);
+static int hud_needs_tick();
+static void* volatile g_nav_obj = 0;               /* HmiMain's CPxyNavigation, from gps_hook */
 static int auto_is_shutdown();
 static void auto_fail_control(const char*);
 static const char* volatile g_iba_msg = "";
@@ -2596,6 +2601,7 @@ static void auto_tick(void* app) {
         prompt_tick(app, now);
         bg_tick(app, b, now);
         dark_tick(now);
+        hud_tick(now);
     }
     {   /* player ended: tell the poll thread */
         static int s_prev = AUTO_IDLE;
@@ -2626,7 +2632,7 @@ static void auto_tick(void* app) {
         if (g_auto_player.phase == AUTO_STARTING || g_auto_player.phase == AUTO_PLAYING) { g_v.begin_wait = 0; g_auto_player.stop(b, mono_ms()); }
     }
     if (!g_cam) menu_hold(mono_ms());
-    int voice = !abort && (voice_needs_tick() || prompt_needs_tick());
+    int voice = !abort && (voice_needs_tick() || prompt_needs_tick() || hud_needs_tick());
     pthread_mutex_lock(g_auto_mtx);
     g_auto_need_tick = !g_auto_abort && (g_auto_player.active() || voice || g_v.begin_wait || g_rgb_pending);
     g_auto_phase_seen = g_auto_player.phase;
@@ -4088,6 +4094,10 @@ static void dark_restore() {
     }
 }
 
+/* ---- the phone's next turn in the head-up display ---- */
+#include "hud_arrow.h"
+#include "hud_out.h"
+
 /* ---- steering-wheel single-button hooks (CPTTButton1 + CTelephoneButton) ----
  * Both proxies share the same SH4 handler layout (ptt_scan.h, no build table):
  *   valid(this,0) -> decode(msg, this+124, 3) -> valid(this,1) -> notify(this+80, this) -> notify(this+112, this)
@@ -5330,6 +5340,7 @@ static int pos_hook(void* self, void* msg) {
     return rc;
 }
 static int gps_hook(void* self, void* msg) {
+    if (self) g_nav_obj = (char*)self - 0x1b28;
     const GpsRawBuild* b = g_gps_b;
     int rc = ((MsgHandler)b->handler)(self, msg);
     if (rc == 1 && self && msg && *((const unsigned char*)msg + 8) == 0x0c) {
@@ -5756,6 +5767,7 @@ static void keys_install() {
     }
     roller_install(self);
     dark_install(self);
+    hud_install(self);
     tuiv_install(self);
     gps_install(self);
 }
@@ -5774,6 +5786,7 @@ static void keys_restore() {
         if (g_key_btn[k].swallowed || g_key_btn[k].held_btn_p1) mfl_btn_release_held(&g_key_btn[k], "skip key", "session end");
     roller_restore();
     dark_restore();
+    hud_restore();
     ptt_restore();
     tel_restore();
     tui_key_restore();

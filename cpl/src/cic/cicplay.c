@@ -68,6 +68,9 @@
 #include "cpl_name.h"
 #include "cpl_oem_icon.h"
 #include "iap2/iap2.h"
+#include "iap2/iap2_guidance.h"
+#include "iap2/iap2_messages.h"
+#include "iap2/iap2_wire.h"
 #include "cpl_meta_iap2.h"
 #include "nav_align.h"
 #include "ndr_gps.h"
@@ -1288,10 +1291,110 @@ static void on_iap2_stage(void *user, enum iap2_link link, enum iap2_stage stage
     }
 }
 
+/* ---------------- Route guidance (iAP2 0x5201 / 0x5202) ----------------
+ * The state is iap2_guidance.c's. The log gets which parameters came, their lengths, the maneuver's kind and angle, and
+ * the app if it is a known one: no street, no distance, no destination. */
+#define RG_LOG_LINES 400
+static pthread_mutex_t g_rg_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct guidance g_rg;
+static uint32_t g_rg_seen;            /* the parameters of the 0x5201 logged last */
+static unsigned g_rg_updates, g_rg_maneuvers, g_rg_lines;
+static long long g_rg_logged_ms;
+
+static void rg_clear(void)
+{
+    pthread_mutex_lock(&g_rg_lock);
+    if (g_rg_updates)
+        LOGI(TAG, "guidance: cleared after %u updates, %u maneuvers", g_rg_updates, g_rg_maneuvers);
+    guidance_init(&g_rg);
+    g_rg_seen = 0;
+    g_rg_updates = g_rg_maneuvers = g_rg_lines = 0;
+    pthread_mutex_unlock(&g_rg_lock);
+}
+
+static void rg_log(uint16_t id, const uint8_t *body, size_t len, long long now, int was)
+{
+    char fields[256];
+    unsigned n;
+    struct guidance_view v;
+    const char *app = guidance_source(body, len, &n);
+    uint32_t set = guidance_fields(body, len, fields, sizeof(fields));
+    int turn = guidance_current(&g_rg, now, &v);
+    if (g_rg_lines >= RG_LOG_LINES)
+        return;
+    if (id == IAP2_MSG_ROUTE_GUIDANCE_MANEUVER_UPDATE) {
+        struct iap2_param p;
+        uint8_t type = 0xff;
+        uint16_t angle = 0;
+        int has = iap2_param_find(body, len, 11, &p) == 1 && iap2_param_u16(&p, &angle) == 0;
+        if (iap2_param_find(body, len, 3, &p) == 1)
+            iap2_param_u8(&p, &type);
+        char text[48], after[48];
+        guidance_shape(body, len, 2, text, sizeof(text));
+        guidance_shape(body, len, 4, after, sizeof(after));
+        g_rg_lines++;
+        LOGI(TAG, "guidance: maneuver type=%u angle=%d%s fields %s shape 2=\"%s\" 4=\"%s\"", (unsigned)type,
+             has ? (int)(int16_t)angle : 0, has ? "" : " (none)", fields, text, after);
+    } else if ((set & ~g_rg_seen) || (turn ? v.index : -1) != was || now - g_rg_logged_ms >= 30000) {
+        g_rg_seen |= set;
+        g_rg_lines++;
+        g_rg_logged_ms = now;
+        LOGI(TAG, "guidance: update %u fields %s app=\"%s\" (%u B) shown: turn %d type=%d unit=%d fresh=%d road=%u B",
+             g_rg_updates, fields, app, n, turn ? v.index : -1, turn ? v.apple_type : -1, turn ? v.distance_units : -1,
+             turn ? v.distance_fresh : 0, turn ? cp_log_len(v.road) : 0);
+    }
+}
+
+/* iAP2 thread. */
+static void on_iap2_message(void *user, enum iap2_link link, uint16_t id, const uint8_t *body, size_t len)
+{
+    cpl_meta_on_iap2_message(user, link, id, body, len);
+    if (id != IAP2_MSG_ROUTE_GUIDANCE_UPDATE && id != IAP2_MSG_ROUTE_GUIDANCE_MANEUVER_UPDATE)
+        return;
+    long long now = mono_ms();
+    struct guidance_view v;
+    pthread_mutex_lock(&g_rg_lock);
+    int was = guidance_current(&g_rg, now, &v) ? v.index : -1;
+    if (guidance_message(&g_rg, id, body, len, now)) {
+        if (id == IAP2_MSG_ROUTE_GUIDANCE_UPDATE)
+            g_rg_updates++;
+        else
+            g_rg_maneuvers++;
+        if (CP_LOG_ON(CP_LOG_INFO))
+            rg_log(id, body, len, now, was);
+    }
+    pthread_mutex_unlock(&g_rg_lock);
+}
+
+/* CPPlugin (HMI thread, polled): the next maneuver; g->active 0 without one. */
+int cicplay_guidance(struct cpl_guidance *g)
+{
+    struct guidance_view v;
+    memset(g, 0, sizeof(*g));
+    g->unit = -1;
+    pthread_mutex_lock(&g_rg_lock);
+    if (guidance_current(&g_rg, mono_ms(), &v)) {
+        g->active = 1;
+        g->type = v.apple_type;
+        g->has_angle = v.has_angle;
+        g->angle = v.angle;
+        g->left_hand = v.left_hand;
+        g->fresh = v.distance_fresh;
+        g->metres = v.distance_m;
+        g->unit = v.distance_units;
+        snprintf(g->distance, sizeof(g->distance), "%s", v.distance_text);
+        if (v.road_is_next)
+            snprintf(g->road, sizeof(g->road), "%s", v.road);
+    }
+    pthread_mutex_unlock(&g_rg_lock);
+    return g->active;
+}
+
 static void on_iap2_closed(void *user, enum iap2_link link, enum iap2_close_reason reason,
                            const char *detail)
 {
     (void)user;
+    rg_clear();
     LOGI(TAG, "iap2[%d] closed: %s (%s)", (int)link, iap2_close_reason_name(reason), detail);
     cpl_meta_link_closed(link);
     if (link == IAP2_LINK_USB) {
@@ -2198,10 +2301,11 @@ static void *worker(void *arg)
         if (*p != ':')
             strncat(serial, p, 1);
 
+    rg_clear();
     static const struct iap2_callbacks icb = {
         .on_stage = on_iap2_stage,
         .on_closed = on_iap2_closed,
-        .on_message = cpl_meta_on_iap2_message,
+        .on_message = on_iap2_message,
         .on_location_wanted = on_location_wanted,
     };
 

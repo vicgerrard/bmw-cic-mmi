@@ -150,6 +150,13 @@ static void put_identity(struct iap2_buf *b, const struct identity *id, const ui
     iap2_put_string(b, 13, language);
 }
 
+/* Route guidance texts: the sizes named to the phone, in bytes, for every text and not only the two road names. Before the
+ * maneuver's description (5) had one, no street over 28 bytes came in 358 maneuvers; with it streets of up to 39 bytes came
+ * (car, 24 Dec 2026). That may not be the size's doing: the phone's language and the app's offline maps were changed in
+ * between, and with the size alone streets in Cyrillic still did not come. The numbers and 256 as in
+ * luka-dev/mib2q-carplay-rgi (rgd_tlv.c) and ftojke/BMW-iDrive6-CarPlay-HUD (ident_patch.c). */
+int iap2_long_texts = 1;
+
 /* The components after the transport ones: location, then route guidance. */
 static void put_components(struct iap2_buf *b, const char *name, int with_location)
 {
@@ -166,8 +173,13 @@ static void put_components(struct iap2_buf *b, const char *name, int with_locati
     group = iap2_group_begin(b, 30); /* RouteGuidanceDisplayComponent */
     iap2_put_u16(b, 0, IAP2_ROUTE_GUIDANCE_COMPONENT_ID);
     iap2_put_string(b, 1, "RouteGuidance");
-    iap2_put_u16(b, 2, 64); /* MaxCurrentRoadNameLength */
-    iap2_put_u16(b, 4, 64); /* MaxAfterManeuverRoadNameLength */
+    const uint16_t text = iap2_long_texts ? 256 : 64;
+    iap2_put_u16(b, 2, text); /* MaxCurrentRoadNameLength */
+    if (iap2_long_texts)
+        iap2_put_u16(b, 3, text); /* MaxDestinationNameLength */
+    iap2_put_u16(b, 4, text); /* MaxAfterManeuverRoadNameLength */
+    if (iap2_long_texts)
+        iap2_put_u16(b, 5, text); /* MaxManeuverDescriptionLength */
     iap2_put_u16(b, 6, 8);  /* MaxGuidanceManeuverStorageCapacity */
     iap2_group_end(b, group);
 }

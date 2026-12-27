@@ -187,9 +187,28 @@ static void log_rejection(struct link_run *run, const struct iap2_message *msg)
     LOGE(run->tag, "iap2 rx=0x1d03 identification-rejected parameters:%s", ids[0] ? ids : " none");
 }
 
-static struct outcome identify(struct link_run *run)
+static struct outcome send_identification(struct link_run *run, int64_t deadline)
 {
     struct iap2_client *c = run->client;
+    struct iap2_buf body;
+    int64_t left = deadline - iap2_now_ms();
+    if (left <= 0)
+        return ended(IAP2_CLOSE_TIMED_OUT, "iAP2 identification timed out");
+    iap2_buf_init(&body);
+    if (c->wired)
+        iap2_build_identification_wired(&body, &c->wired_config, c->wired_config.location);
+    else
+        iap2_build_identification(&body, &c->config,
+                                  c->config.location && run->link == IAP2_LINK_TUNNEL);
+    size_t bytes = body.len;
+    struct outcome sent = send_message(run, IAP2_MSG_IDENTIFICATION_INFORMATION, &body, left);
+    if (!sent.done)
+        LOGI(run->tag, "iap2 tx=0x1d01 identification-information bytes=%zu", bytes);
+    return sent;
+}
+
+static struct outcome identify(struct link_run *run)
+{
     int64_t budget = remaining_ms(run, 0);
     if (budget == 0)
         return ended(IAP2_CLOSE_TIMED_OUT, "Timed out during wireless iAP2 control bring-up");
@@ -220,30 +239,23 @@ static struct outcome identify(struct link_run *run)
         switch (id) {
         case IAP2_MSG_START_IDENTIFICATION: {
             LOGI(run->tag, "iap2 rx=0x1d00 start-identification");
-            struct iap2_buf body;
-            iap2_buf_init(&body);
-            if (c->wired)
-                iap2_build_identification_wired(&body, &c->wired_config, c->wired_config.location);
-            else
-                iap2_build_identification(&body, &c->config,
-                                          c->config.location && run->link == IAP2_LINK_TUNNEL);
-            size_t bytes = body.len;
-            left = deadline - iap2_now_ms();
-            if (left <= 0) {
-                iap2_buf_free(&body);
-                return ended(IAP2_CLOSE_TIMED_OUT, "iAP2 identification timed out");
-            }
-            struct outcome sent =
-                send_message(run, IAP2_MSG_IDENTIFICATION_INFORMATION, &body, left);
+            struct outcome sent = send_identification(run, deadline);
             if (sent.done)
                 return sent;
-            LOGI(run->tag, "iap2 tx=0x1d01 identification-information bytes=%zu", bytes);
             break;
         }
         case IAP2_MSG_IDENTIFICATION_ACCEPTED:
             LOGI(run->tag, "iap2 rx=0x1d02 identification-accepted");
             return CONTINUE;
         case IAP2_MSG_IDENTIFICATION_REJECTED:
+            if (iap2_long_texts) {      /* once more as it was before: guidance texts are not worth the connection */
+                iap2_long_texts = 0;
+                LOGW(run->tag, "iap2 identification again without the sizes of the guidance texts");
+                struct outcome again = send_identification(run, deadline);
+                if (again.done)
+                    return again;
+                break;
+            }
             return ended(IAP2_CLOSE_IDENTIFICATION_REJECTED, "iPhone sent IdentificationRejected");
         default:
             /* As DiPlay: anything else at this point is fatal. */
@@ -556,7 +568,8 @@ static struct outcome control_loop(struct link_run *run)
         default: {
             unsigned bit = msg.id == IAP2_MSG_NOW_PLAYING_UPDATE ? 1u
                            : msg.id == IAP2_MSG_LOCATION_INFORMATION ? 2u
-                           : msg.id == IAP2_MSG_POWER_UPDATE ? 4u : 0u;
+                           : msg.id == IAP2_MSG_POWER_UPDATE ? 4u
+                           : msg.id == IAP2_MSG_ROUTE_GUIDANCE_UPDATE ? 8u : 0u;
             if (!bit) {
                 LOGI(run->tag, "iap2 rx=0x%04x %s", msg.id, iap2_message_name(msg.id));
             } else if (!(run->periodic_logged & bit)) {

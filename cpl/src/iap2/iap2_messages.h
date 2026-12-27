@@ -39,6 +39,7 @@ enum {
     IAP2_MSG_ROUTE_GUIDANCE_UPDATE = 0x5201,
     IAP2_MSG_ROUTE_GUIDANCE_MANEUVER_UPDATE = 0x5202,
     IAP2_MSG_STOP_ROUTE_GUIDANCE_UPDATES = 0x5203,
+    IAP2_MSG_LANE_GUIDANCE_UPDATE = 0x5204, /* not asked for: iap2_guidance.c only reads it */
 
     IAP2_MSG_REQUEST_ACCESSORY_WIFI_CONFIGURATION = 0x5702,
     IAP2_MSG_ACCESSORY_WIFI_CONFIGURATION = 0x5703,
@@ -87,6 +88,9 @@ int iap2_parse_mac(const char *text, uint8_t out[6]);
  * b->failed afterwards. The config must already be validated. */
 
 /* 0x1D01 IdentificationInformation, wireless variant. */
+/* 1: the identification names sizes for all route guidance texts; 0: as before that, set for the rest of this run when a
+ * phone refused the identification. */
+extern int iap2_long_texts;
 void iap2_build_identification(struct iap2_buf *b, const struct iap2_wireless_config *config,
                                int with_location);
 /* 0x1D01 IdentificationInformation, wired variant. */
