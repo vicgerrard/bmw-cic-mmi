@@ -68,6 +68,13 @@ def rel(p):
     return os.path.relpath(p, ROOT)
 
 
+def random_seed(src):
+    """-frandom-seed for a C++ source. gcc 3.3 ends its names for anonymous namespaces (_GLOBAL__N_<path>, see rel) with
+    6 random characters unless it is given a seed, so libcicplay.so differed from build to build. The seed is the
+    source's path as rel() gives it, with / on every host."""
+    return '-frandom-seed=' + Path(rel(src)).as_posix()
+
+
 def third_party_sources(lib):
     """The files of third_party/<lib> the builds compile, as third_party/sources.txt lists them (faad2, lwip and
     monocypher are whole upstream trees, git submodules: only these are built)."""
@@ -223,6 +230,42 @@ def exe(name):
     return name + '.exe' if os.name == 'nt' else name
 
 
+def command(cmd):
+    """cmd, a list of strings, as subprocess is to be given it: on Linux and macOS the list itself. On Windows a command
+    line in which an argument with a double quote is quoted as a whole. Python's own (subprocess.list2cmdline) writes
+    -DPACKAGE_VERSION="2.11.4" as -DPACKAGE_VERSION=\\"2.11.4\\", which the cygwin 1.5.5 of the Windows-host QNX 6.3.0
+    SP3 tools does not read: the quote opens a string that takes in the arguments after it, and gcc says "no input
+    files". "-DPACKAGE_VERSION=\\"2.11.4\\"" it reads back as -DPACKAGE_VERSION="2.11.4", as the Microsoft C runtime
+    does. Every other argument is written as Python writes it."""
+    if os.name != 'nt':
+        return cmd
+
+    def quote(a):
+        if '"' not in a:
+            return subprocess.list2cmdline([a])
+        out, bs = ['"'], 0   # bs: backslashes not yet written
+        for c in a:
+            if c == '\\':
+                bs += 1
+                continue
+            out.append('\\' * (2 * bs + 1) + c if c == '"' else '\\' * bs + c)
+            bs = 0
+        return ''.join(out) + '\\' * (2 * bs) + '"'
+    return ' '.join(map(quote, cmd))
+
+
+def remove_stackdumps(since):
+    """Windows host: its cygwin 1.5.5 sometimes crashes while forking ("heap allocated but not at 0xD80000", "child
+    died"; Tool.run runs the tool again) and leaves <program>.exe.stackdump in the tool's working directory, ROOT.
+    Remove the ones made since `since` (this build); older ones are left alone."""
+    gone = sorted(f for f in ROOT.glob('*.stackdump') if f.stat().st_mtime >= since)
+    for f in gone:
+        f.unlink()
+    if gone:
+        print(f'  removed {len(gone)} cygwin stackdump(s) left in {ROOT.name}/ by this build: '
+              f'{", ".join(sorted({f.name for f in gone}))}')
+
+
 class Tool:
     def __init__(self):
         if 'QNX_HOST' not in os.environ or 'QNX_TARGET' not in os.environ:
@@ -234,17 +277,35 @@ class Tool:
             raise SystemExit(f'QNX SH toolchain not found in {self.bin}')
         self.env = os.environ.copy()
         self.env['PATH'] = str(self.bin) + os.pathsep + self.env['PATH']
+        self.warnings = []   # printed again at the end of the build
 
     def run(self, tool, args):
         cmd = [str(self.bin / exe(tool))] + [str(a) for a in args]
+        r = self.run_cmd(cmd)
+        # Windows host only: its gcc 3.3.5 crashes (internal compiler error) on monocypher.c at -O2 -finline-functions,
+        # in blake2b_compress (also at -Os and -O3, with or without -fPIC, and with a bigger stack); the toolchain the
+        # releases are built with does not. A file it crashes on is built again without -finline-functions, with a
+        # warning: the same code, less inlined.
+        if (r.returncode != 0 and os.name == 'nt' and '-finline-functions' in cmd
+                and 'internal compiler error' in r.stderr):
+            src = cmd[cmd.index('-c') + 1] if '-c' in cmd else ' '.join(cmd)
+            ice = next(line.strip() for line in r.stderr.splitlines() if 'internal compiler error' in line)
+            self.warnings.append(f'WARNING: {src} built without -finline-functions: the Windows-host gcc 3.3.5 crashed on '
+                                 f'it ({ice}). The same code, less inlined than in the releases.')
+            print('  ' + self.warnings[-1], file=sys.stderr, flush=True)
+            cmd = [a for a in cmd if a != '-finline-functions']
+            r = self.run_cmd(cmd)
+        if r.returncode == 0:
+            return r.stdout + r.stderr
+        raise SystemExit(f'FAILED: {" ".join(cmd)}\n{r.stdout}{r.stderr}')
+
+    def run_cmd(self, cmd):
         for _ in range(10):  # the old cygwin toolchain fails transiently on fork
-            r = subprocess.run(cmd, env=self.env, cwd=ROOT, capture_output=True, text=True)
-            if r.returncode == 0:
-                return r.stdout + r.stderr
-            if not any(k in r.stderr for k in ('fork', 'heap allocated', 'died')):
+            r = subprocess.run(command(cmd), env=self.env, cwd=ROOT, capture_output=True, text=True)
+            if r.returncode == 0 or not any(k in r.stderr for k in ('fork', 'heap allocated', 'died')):
                 break
             time.sleep(0.3)
-        raise SystemExit(f'FAILED: {" ".join(cmd)}\n{r.stdout}{r.stderr}')
+        return r
 
 
 def stub_lib(t, out, soname, names):
@@ -291,7 +352,8 @@ def libgcc_sfuncs(t, b):
     d.mkdir(parents=True, exist_ok=True)
     out = []
     for m in SFUNC_MEMBERS:
-        r = subprocess.run([str(t.bin / exe('ntosh-ar')), 'p', str(lib), m], env=t.env, capture_output=True)
+        r = subprocess.run(command([str(t.bin / exe('ntosh-ar')), 'p', str(lib), m]), env=t.env, cwd=ROOT,
+                           capture_output=True)
         if r.returncode != 0 or not r.stdout:
             raise SystemExit(f'ntosh-ar p {lib} {m}: {r.stderr.decode()}')
         (d / m).write_bytes(r.stdout)
@@ -385,7 +447,8 @@ def build_libcicplay(t, b, mbedtls):
     # Audio and video ChaCha20-Poly1305 run on every packet. Stream AEAD goes
     # through ap_chacha_aead.c and the hand-written SH4 assembly kernels below
     # (ap_chacha_sh4.h); monocypher stays for X25519/Ed25519 and keeps
-    # -finline-functions -fomit-frame-pointer so gcc 3.3.5 inlines its helpers.
+    # -finline-functions -fomit-frame-pointer so gcc 3.3.5 inlines its helpers
+    # (not on the Windows host, whose gcc crashes on it: see Tool.run).
     fast_srcs = {SRC / 'airplay/ap_crypto.c', SRC / 'airplay/ap_chacha_aead.c',
                  ROOT / 'third_party/monocypher/src/monocypher.c'}
     lib_srcs = []
@@ -415,7 +478,7 @@ def build_libcicplay(t, b, mbedtls):
     hmi_o = b / 'obj/cicplay/plugin_cpl_hmi.o'
     t.run('ntosh-g++-3.3.5', ['-m4', '-ml', '-D_QNX_SOURCE', '-fPIC', '-Os', '-fno-exceptions', '-fno-rtti',
                               '-I' + rel(SRC / 'cic'), '-I' + rel(SRC / 'plugin'),
-                              '-c', rel(SRC / 'plugin/cpl_hmi.cpp'), '-o', hmi_o])
+                              random_seed(SRC / 'plugin/cpl_hmi.cpp'), '-c', rel(SRC / 'plugin/cpl_hmi.cpp'), '-o', hmi_o])
     objs.append(hmi_o)
     objs += libgcc_sfuncs(t, b)
     lib = b / 'libcicplay.so'
@@ -436,7 +499,8 @@ def build_plugin(t, b):
     stubs.mkdir(parents=True, exist_ok=True)
     o = b / 'CPPlugin.o'
     t.run('ntosh-g++-3.3.5', ['-m4', '-ml', '-fPIC', '-Os', '-fno-exceptions', '-fno-rtti', '-fcheck-new',
-                              '-I' + rel(SRC / 'cic'), '-c', rel(SRC / 'plugin/CPPlugin.cpp'), '-o', o])
+                              '-I' + rel(SRC / 'cic'), random_seed(SRC / 'plugin/CPPlugin.cpp'),
+                              '-c', rel(SRC / 'plugin/CPPlugin.cpp'), '-o', o])
     libs = []
     for p in json.loads((ROOT / 'tools/link_providers.json').read_text()):
         if p['soname'] == 'libc.so.2':
@@ -502,6 +566,7 @@ def main():
     ap.add_argument('--out', default=str(ROOT / 'out'))
     ap.add_argument('--no-blob', action='store_true', help='stick without the H.264 DSP blobs (CPL/h264blob*.bin)')
     args = ap.parse_args()
+    start = time.time()
     out = Path(args.out)
     b = out / 'build'
     b.mkdir(parents=True, exist_ok=True)
@@ -624,6 +689,10 @@ def main():
         z.write(rec_dir / 'copie_scr.sh', 'copie_scr.sh')
         z.write(ROOT / 'LICENSE', 'LICENSE')
     print(f'recovery zip: {rec_zip}')
+    if os.name == 'nt':
+        remove_stackdumps(start)
+    for w in t.warnings:
+        print('  ' + w)
 
 
 if __name__ == '__main__':

@@ -15,3 +15,6 @@ HmiMain*.core
 dvd_dm642*.bin
 *.[Pp]7[Bb]
 *.[Pp][Kk]8
+# Dumps the Windows-host QNX tools' cygwin writes in cpl/ when it crashes while forking (cpl/tools/build.py runs the
+# tool again, and removes them after a build that passed).
+*.stackdump
