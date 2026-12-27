@@ -1182,6 +1182,31 @@ static uint64_t drop_unsent(struct dra300_pcm *p)
     return bytes;
 }
 
+/* AAC, before a FLUSH, nothing unsent in the buffers: the range being filled goes into the DSP's ring, completed with
+ * zeros. After the FLUSH its packs would be decoded at the start of what comes next, and every range of the next session
+ * would end that much later than counted here. < 0: the session is broken. */
+static int complete_range(struct dra300_pcm *p, const char *what)
+{
+    struct timespec dl;
+    uint32_t n = 0;
+    int i = p->cur, r, back;
+    if (!p->aac || p->push || !(p->stream_bytes % DRA300_RANGE))
+        return DRA300_OK;
+    deadline_in(&dl, DRA300_FLUSH_PAD_MS);
+    if (wait_free(p, i, &dl)) {
+        n = pad_to_range(p, i);
+        r = submit(p, i);
+        if (r < 0)
+            return r;
+    }
+    back = wait_free(p, 0, &dl) && wait_free(p, 1, &dl);
+    if (!n || !back)
+        LOGW(TAG, "[%s] %s: the DSP's range not completed (%u zero bytes sent, buffers back %d in %d ms): "
+                  "what it holds of it comes after the FLUSH",
+             dra300_pcm_strerror(DRA300_E_TIMEOUT), what, (unsigned)n, back, DRA300_FLUSH_PAD_MS);
+    return DRA300_OK;
+}
+
 int dra300_pcm_flush(struct dra300_pcm *p)
 {
     uint64_t dropped;
@@ -1194,25 +1219,9 @@ int dra300_pcm_flush(struct dra300_pcm *p)
     p->first_pack = 1;
     p->disc_bytes = 0;
     p->disc_units = 0;
-    if (p->aac && !p->push && p->stream_bytes % DRA300_RANGE) {
-        /* the range being filled goes into its ring before the FLUSH: after it, its packs would be decoded at the
-         * start of what comes next */
-        struct timespec dl;
-        uint32_t n = 0;
-        int i = p->cur, back;
-        deadline_in(&dl, DRA300_FLUSH_PAD_MS);
-        if (wait_free(p, i, &dl)) {
-            n = pad_to_range(p, i);
-            r = submit(p, i);
-            if (r < 0)
-                return r;
-        }
-        back = wait_free(p, 0, &dl) && wait_free(p, 1, &dl);
-        if (!n || !back)
-            LOGW(TAG, "[%s] flush: the DSP's range not completed (%u zero bytes sent, buffers back %d in %d ms): "
-                      "what it holds of it comes after the FLUSH",
-                 dra300_pcm_strerror(DRA300_E_TIMEOUT), (unsigned)n, back, DRA300_FLUSH_PAD_MS);
-    }
+    r = complete_range(p, "flush");
+    if (r < 0)
+        return r;
     r = cmd_do(p, CMD_FLUSH, NULL, 0, p->reply_ms);
     LOGI(TAG, "flush: %llu unsent bytes dropped, %s", (unsigned long long)dropped,
          r == DRA300_NOT_SENT ? "FLUSH not sent (push mode)" : r == DRA300_OK ? "FLUSH answered"
@@ -1339,6 +1348,8 @@ void dra300_pcm_close(struct dra300_pcm *p, int play_out_ms)
             LOGE(TAG, "[%s] %d buffer(s) never came back; closing anyway",
                  dra300_pcm_strerror(DRA300_E_TIMEOUT), p->busy[0] + p->busy[1]);
     }
+    if (!p->broken && play_out_ms <= 0)
+        complete_range(p, "close");   /* the play-out's last buffer ends the range by itself */
     if (!p->broken) {
         cmd_do(p, CMD_PAUSE, NULL, 0, p->reply_ms);   /* W ReaderTask end: PAUSE, FLUSH (pull only) */
         cmd_do(p, CMD_FLUSH, NULL, 0, p->reply_ms);
