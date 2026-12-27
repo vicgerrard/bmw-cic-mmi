@@ -4507,6 +4507,8 @@ static void page_keys_release(const char* why) {
  *     the user is never stranded without a CIC Home button; all other hardkeys still run.
  *   - Only active while CarPlay is shown on screen (g_live_disp && !g_cam). Outside CarPlay
  *     every key passes straight to HmiMain's original handler.
+ *   - MENU with menu_hold set: the press is swallowed and its release picks menu or menu_hold (menu_hold_press);
+ *     tui_keys_release drops a press whose release has not come.
  *   - Installed at Connect (keys_install), restored at session end and destroy (keys_restore). */
 static const char kTuiKeyVtable[] = "_ZTV23CTerminalUIInputHandler";
 static const char kMainMenuCtrlEv[] = "_ZN14CHmiMainMenuL615controllerEventEPK9CHmiEvent";
@@ -4532,17 +4534,28 @@ struct TuiKeySlot {
     int swallowed;       /* press consumed by CarPlay (also consume release) */
     int held_btn_p1;     /* AP_BUTTON_* + 1 sent down, 0 = none */
     int cic_home_armed;  /* fire tui_go_cic_home() on release */
+    unsigned long down_ms;  /* MENU with menu_hold: mono_ms() | 1 of the press, the release decides; 0 = none */
+    int repeats_logged;     /* MENU with menu_hold: HmiMain's repeats while held, logged once each: 1 plain, 2 bLong */
 };
 static TuiKeyState g_tk;
 static TuiKeySlot g_tui_slots[CPL_BTN_TUI_COUNT];
+static MflBtnState g_menu_tap;   /* MENU's tap on the release (menu_hold): pressed and let go at once */
 static int g_tk_appmgr_ready() { return g_tk.appmgr_ok; }
 static void tui_keys_release(const char* why) {
     page_keys_release(why);
     for (int i = 0; i < CPL_BTN_TUI_COUNT; ++i) {
         int held = g_tui_slots[i].held_btn_p1;
+        unsigned long down = g_tui_slots[i].down_ms;
         g_tui_slots[i].swallowed = 0;
         g_tui_slots[i].held_btn_p1 = 0;
         g_tui_slots[i].cic_home_armed = 0;
+        g_tui_slots[i].down_ms = 0;
+        g_tui_slots[i].repeats_logged = 0;
+        if (down && g_logs) {
+            char b[112]; unsigned n = put_str(b, 0, "KEY "); n = put_str(b, n, cpl_button_name(i));
+            n = put_str(b, n, " press dropped before its release ("); n = put_str(b, n, why); n = put_str(b, n, ")");
+            b[n] = 0; clog(b);
+        }
         if (!held) continue;
         int btn = held - 1;
         int rc = g_cp_input ? g_cp_input(CICPLAY_IN_BUTTON, btn, 0) : -1;
@@ -4838,6 +4851,57 @@ static void fs_visible(int vis) {
     if (vis == 1 && !g_fs.on && g_cp_polling && file_exists(CPL_POPUPS_ON)) fs_request(1);
     else if (vis == 0 && g_fs.on) fs_request(0);
 }
+/* MENU with menu_hold set (cpl_button_effective_menu_hold), as mfl_wheel_hold: nothing is sent on the press and the
+ * release decides: let go within CPL_BTN_HOLD_MS -> menu, held longer -> menu_hold, either sent as one tap. Taken only
+ * while both can act now (btn_act_ready); otherwise MENU acts on the press, as without menu_hold. The time is measured
+ * here, not taken from HmiMain's bLong: when HmiMain sets it for a held hardkey is not known, so its calls while MENU
+ * is held are swallowed (HmiMain gets neither the press nor the release) and only logged. 1: the press is taken. */
+static int menu_hold_press(TuiKeySlot& sl, int act) {
+    int hold = cpl_button_effective_menu_hold(btn_cfg(), g_tk.appmgr_ok);
+    if (hold == CPL_ACT_STOCK || !btn_act_ready(act) || !btn_act_ready(hold)) return 0;
+    sl.swallowed = 1;
+    sl.down_ms = (unsigned long)mono_ms() | 1UL;
+    sl.repeats_logged = 0;
+    if (g_logs) {
+        char b[112]; unsigned n = put_str(b, 0, "KEY menu down (let go: "); n = put_str(b, n, cpl_action_name(act));
+        n = put_str(b, n, ", held "); n = put_int(b, n, CPL_BTN_HOLD_MS); n = put_str(b, n, " ms: ");
+        n = put_str(b, n, cpl_action_name(hold)); n = put_str(b, n, ")"); b[n] = 0; clog(b);
+    }
+    return 1;
+}
+/* HmiMain's calls while MENU is held: the first of each kind (bLong 0 or 1) is logged with the time since the press. */
+static void menu_hold_repeat(TuiKeySlot& sl, int is_long) {
+    int kind = is_long ? 2 : 1;
+    if (!g_logs || (sl.repeats_logged & kind)) return;
+    sl.repeats_logged |= kind;
+    char b[64]; unsigned n = put_str(b, 0, "KEY menu held, HmiMain repeat bLong=");
+    n = put_int(b, n, is_long ? 1 : 0); n = put_str(b, n, " after ms"); b[n] = 0;
+    clog_val(b, (int)(((unsigned long)mono_ms() | 1UL) - sl.down_ms));
+}
+static void menu_hold_release(TuiKeySlot& sl, int is_long) {
+    /* rounded as down_ms was (| 1: never 0), so a release in the same ms is 0 ms, not a wrap to "held" (as mfl_btn_up) */
+    unsigned long ms = ((unsigned long)mono_ms() | 1UL) - sl.down_ms;
+    int held = ms >= (unsigned long)CPL_BTN_HOLD_MS;
+    sl.swallowed = 0; sl.down_ms = 0; sl.repeats_logged = 0;
+    int act = held ? cpl_button_effective_menu_hold(btn_cfg(), g_tk.appmgr_ok)
+                   : cpl_button_effective_tui(btn_cfg(), CPL_BTN_MENU, g_tk.appmgr_ok);
+    const char* tag = cpl_button_name(held ? CPL_BTN_MENU_HOLD : CPL_BTN_MENU);
+    int ready = act != CPL_ACT_STOCK && btn_act_ready(act);
+    if (g_logs) {
+        char b[128]; unsigned n = put_str(b, 0, ready ? "" : "[cpl.buttons.drop] ");
+        n = put_str(b, n, "KEY menu up after "); n = put_int(b, n, (int)ms);
+        n = put_str(b, n, " ms (bLong="); n = put_int(b, n, is_long ? 1 : 0); n = put_str(b, n, ") -> ");
+        n = put_str(b, n, tag); n = put_str(b, n, "="); n = put_str(b, n, cpl_action_name(act));
+        if (!ready) n = put_str(b, n, ", not taken now: nothing sent");
+        b[n] = 0; clog(b);
+    }
+    if (!ready) return;
+    btn_press_act(&g_menu_tap, act, tag);
+    int do_cic_home = g_menu_tap.cic_home_armed;
+    g_menu_tap.cic_home_armed = 0;       /* done here: this hook is HmiMain's own key call */
+    mfl_btn_up(&g_menu_tap, tag);        /* the tap's end; with a call ringing, call accepts it */
+    if (do_cic_home) tui_go_cic_home(held ? "menu_hold -> CIC Home" : "menu -> CIC Home");
+}
 static int tui_key_hook(void* self, unsigned key, int pressed, int is_long, int* steps) {
     unsigned k = key & 0xffffu;
     int btn = cpl_button_from_tui_key(k);
@@ -4846,6 +4910,7 @@ static int tui_key_hook(void* self, unsigned key, int pressed, int is_long, int*
     const char* bname = cpl_button_name(btn);
     if (!pressed) {
         if (!sl.swallowed) return ((TuiKeyFn)g_tk.orig)(self, key, pressed, is_long, steps);
+        if (sl.down_ms) { menu_hold_release(sl, is_long); return 1; }   /* MENU with menu_hold */
         int held = sl.held_btn_p1;
         int do_cic_home = sl.cic_home_armed;
         sl.swallowed = 0; sl.held_btn_p1 = 0; sl.cic_home_armed = 0;
@@ -4860,13 +4925,17 @@ static int tui_key_hook(void* self, unsigned key, int pressed, int is_long, int*
         }
         return 1;
     }
-    if (sl.swallowed) return 1;                            /* ignore long-press repeats while held */
+    if (sl.swallowed) {                                    /* ignore long-press repeats while held */
+        if (sl.down_ms) menu_hold_repeat(sl, is_long);
+        return 1;
+    }
     int act = cpl_button_effective_tui(btn_cfg(), btn, g_tk.appmgr_ok);
     /* Stock RADIO while CarPlay is shown: leave first, then the stock handler (radio screen and source) as before. */
     if (act == CPL_ACT_STOCK && btn == CPL_BTN_RADIO && !is_long && g_live_disp && !g_cam && g_live_user && g_cp_polling)
         radio_leave();
     if (act == CPL_ACT_STOCK) return ((TuiKeyFn)g_tk.orig)(self, key, pressed, is_long, steps);
     if (!(g_live_disp && !g_cam)) return ((TuiKeyFn)g_tk.orig)(self, key, pressed, is_long, steps);
+    if (btn == CPL_BTN_MENU && menu_hold_press(sl, act)) return 1;   /* menu_hold set: the release decides */
     if (act == CPL_ACT_CIC_HOME) {
         sl.swallowed = 1;
         sl.cic_home_armed = 1;

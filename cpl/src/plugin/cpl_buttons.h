@@ -8,6 +8,7 @@
  *
  * File syntax (key=value per line; case-insensitive ASCII; # or ; starts a comment):
  *   menu=home
+ *   menu_hold=stock   (MENU held CPL_BTN_HOLD_MS or longer; the stick's file sets cic_home)
  *   option=cic_home
  *   media=now_playing
  *   radio=stock
@@ -63,8 +64,12 @@ enum CplButtonId {
     CPL_BTN_MFL_WHEEL_UP = 25,
     CPL_BTN_KNOB_RIGHT = 26,
     CPL_BTN_KNOB_LEFT = 27,
-    CPL_BTN_COUNT = 28
+    CPL_BTN_MENU_HOLD = 28,       /* iDrive MENU held CPL_BTN_HOLD_MS or longer (decided on the release) */
+    CPL_BTN_COUNT = 29
 };
+
+/* menu_hold: a MENU press this long or longer is a hold (as mfl_wheel_hold, ROLLER_PUSH_MS). */
+enum { CPL_BTN_HOLD_MS = 700 };
 
 enum CplButtonAction {
     CPL_ACT_STOCK = 0,       /* pass through to stock CIC; nothing at all for an input only CarPlay's page has */
@@ -136,13 +141,16 @@ static int cpl_btn_eq_ci(const char* a, unsigned alen, const char* b) {
 static void cpl_buttons_defaults(struct CplButtonConfig* cfg) {
     int i;
     if (!cfg) return;
-    for (i = CPL_BTN_MFL_SKIP_NEXT; i < CPL_BTN_COUNT; ++i) cfg->action[i] = CPL_ACT_PAIR;
+    for (i = CPL_BTN_MFL_SKIP_NEXT; i <= CPL_BTN_KNOB_LEFT; ++i) cfg->action[i] = CPL_ACT_PAIR;
     for (i = CPL_BTN_TILT_UP; i <= CPL_BTN_TILT_RIGHT; ++i) cfg->action[i] = CPL_ACT_PAN;
     cfg->action[CPL_BTN_MFL_WHEEL_HOLD] = CPL_ACT_STOCK;
     cfg->action[CPL_BTN_KNOB] = CPL_ACT_KNOB;
     cfg->action[CPL_BTN_KNOB_PRESS] = CPL_ACT_SELECT;
     cfg->action[CPL_BTN_BACK] = CPL_ACT_BACK;
     cfg->action[CPL_BTN_MENU] = CPL_ACT_HOME;
+    /* No hold unless buttons.txt sets one (the stick's file sets cic_home): a buttons.txt from before menu_hold keeps
+     * MENU acting on the press, as it did. */
+    cfg->action[CPL_BTN_MENU_HOLD] = CPL_ACT_STOCK;
     cfg->action[CPL_BTN_OPTION] = CPL_ACT_CIC_HOME;
     cfg->action[CPL_BTN_MEDIA] = CPL_ACT_NOW_PLAYING;
     cfg->action[CPL_BTN_RADIO] = CPL_ACT_STOCK;
@@ -165,7 +173,8 @@ static const char* cpl_button_name(int btn) {
         "knob", "knob_press", "back",
         "tilt_up", "tilt_down", "tilt_left", "tilt_right",
         "mfl_skip_next", "mfl_skip_prev", "panel_skip_next", "panel_skip_prev",
-        "mfl_wheel_down", "mfl_wheel_up", "knob_right", "knob_left"
+        "mfl_wheel_down", "mfl_wheel_up", "knob_right", "knob_left",
+        "menu_hold"
     };
     return (btn >= 0 && btn < CPL_BTN_COUNT) ? kNames[btn] : "?";
 }
@@ -332,6 +341,15 @@ static int cpl_button_effective_tui(const struct CplButtonConfig* cfg, int btn, 
         if (btn == CPL_BTN_MENU) return CPL_ACT_STOCK;
     }
     return act;
+}
+
+/* Effective action for MENU held CPL_BTN_HOLD_MS or longer (menu_hold). Anything but stock makes MENU act on the
+ * release: let go sooner -> menu, held -> menu_hold. Stock: MENU has no hold and acts on the press, as before; also
+ * whenever MENU itself is stock, so without CHmiApplicationManager (cpl_button_effective_tui) MENU stays stock CIC
+ * whatever menu_hold says. */
+static int cpl_button_effective_menu_hold(const struct CplButtonConfig* cfg, int appmgr_ok) {
+    if (!cfg || cpl_button_effective_tui(cfg, CPL_BTN_MENU, appmgr_ok) == CPL_ACT_STOCK) return CPL_ACT_STOCK;
+    return (int)cfg->action[CPL_BTN_MENU_HOLD];
 }
 
 static void cpl_btn_copy_tok(char* dst, unsigned cap, const char* src, unsigned len) {

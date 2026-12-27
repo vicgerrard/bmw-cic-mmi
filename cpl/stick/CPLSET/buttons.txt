@@ -4,6 +4,9 @@
 #
 # SINGLE BUTTONS (any single action)
 #   menu option media radio tel nav   iDrive hardkeys (while CarPlay is shown)
+#   menu_hold       iDrive MENU held 0.7 s or longer (while CarPlay is shown). When set, MENU acts
+#                   when let go: sooner = menu, held = menu_hold. stock (or no menu_hold line):
+#                   no hold, MENU acts on the press. Needs menu set to something other than stock
 #   back            iDrive BACK (while CarPlay is shown)
 #   knob_press      iDrive knob, pushed (while CarPlay is shown)
 #   tilt_up tilt_down tilt_left tilt_right
@@ -33,7 +36,8 @@
 #
 # Single actions:
 #   stock        Leave it to the BMW CIC. For back, knob, knob_press, tilt_* and
-#                mfl_wheel_hold, or one direction of an input CarPlay uses: does nothing
+#                mfl_wheel_hold, or one direction of an input CarPlay uses: does nothing.
+#                For menu_hold: no hold, MENU acts on the press
 #   home         CarPlay Home
 #   select       CarPlay Select (the knob's push)
 #   back         CarPlay Back
@@ -61,8 +65,12 @@
 #   mfl_wheel=knob
 #   mfl_wheel_press=select
 #   mfl_wheel_hold=back
+#
+# Example: MENU without a hold, acting on the press (as without a menu_hold line)
+#   menu_hold=stock
 
 menu=home
+menu_hold=cic_home
 option=cic_home
 media=now_playing
 radio=stock
