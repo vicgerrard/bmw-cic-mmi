@@ -16,6 +16,7 @@
 #define GUIDANCE_STORED 16       /* maneuver details kept; the phone is told 8 */
 #define GUIDANCE_STALE_MS 30000  /* nothing from the phone for this long: no guidance */
 #define GUIDANCE_EMPTY_MS 3000   /* the phone sends short empty maneuver lists, e.g. while rerouting */
+#define GUIDANCE_GUESS_MS 1000   /* a maneuver whose number no list gives this long after it came: see last */
 
 #define GUIDANCE_LANES 16        /* lanes kept, left to right */
 #define GUIDANCE_DIST_TEXT 12    /* the phone's own distance text, e.g. "0.3" */
@@ -89,6 +90,14 @@ struct guidance {
     long long updated_ms;
     int empty;        /* the last maneuver list was empty, since empty_ms */
     long long empty_ms;
+    /* An iPhone may set a route, take it back and set it again within a few ms. It then sends the maneuver (0x5202) again
+     * and the distance to it 20 times a second, but not its number (0x5201 parameter 13) until the next maneuver is due:
+     * a whole route of 377 s without a turn shown (car, 25 Dec 2026). So a distance without a number is taken to be to the
+     * maneuver that came last: in 205 of 205 changes with a number the maneuver shown was of the last one's type. */
+    int last;         /* number of the last 0x5202 since the route or its list was cleared, -1 = none */
+    long long last_ms;
+    int list_empty;   /* the last list the phone sent was empty */
+    int guessed;      /* index is last, not from a list */
     struct guidance_lane lanes[GUIDANCE_LANES]; /* the last 0x5204; an empty one clears them */
     int lane_count;
 };

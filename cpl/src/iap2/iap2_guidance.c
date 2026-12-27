@@ -56,6 +56,7 @@ void guidance_init(struct guidance *g)
 {
     memset(g, 0, sizeof(*g));
     g->index = -1;
+    g->last = -1;
     g->distance_units = -1;
 }
 
@@ -90,7 +91,7 @@ static int route_update(struct guidance *g, const uint8_t *body, size_t len, lon
     struct iap2_param p;
     uint8_t state = 0;
     uint16_t index;
-    int has_state;
+    int has_state, listed = 0, empty = 0;
 
     has_state = iap2_param_find(body, len, RG_STATE, &p) == 1 && iap2_param_u8(&p, &state) == 0;
     if (has_state && (state == RG_STATE_NO_ROUTE || state == RG_STATE_ARRIVED)) {
@@ -108,20 +109,33 @@ static int route_update(struct guidance *g, const uint8_t *body, size_t len, lon
     }
     if (iap2_param_find(body, len, RG_MANEUVER_LIST, &p) == 1) {
         if (p.len < 2) {
-            /* The old maneuver stays, and so does its distance: one in this message is not its own. */
-            if (!g->empty) {
-                g->empty = 1;
+            empty = 1;
+            if (!g->list_empty) {
+                g->list_empty = g->empty = 1;
                 g->empty_ms = now_ms;
+                g->guessed = 0;
+                if (g->last == g->index)
+                    g->last = -1; /* the one that was shown; another one is newer than this list */
             }
-            return 1;
+        } else {
+            index = (uint16_t)((p.data[0] << 8) | p.data[1]);
+            listed = 1;
+            g->empty = g->list_empty = g->guessed = 0;
+            g->active = 1;
+            if (g->index != (int)index)
+                g->distance_fresh = 0; /* until a distance comes with it or after it */
+            g->index = index;
         }
-        index = (uint16_t)((p.data[0] << 8) | p.data[1]);
-        g->empty = 0;
-        g->active = 1;
-        if (g->index != (int)index)
-            g->distance_fresh = 0; /* until a distance comes with it or after it */
-        g->index = index;
     }
+    if (!listed && g->active && g->last >= 0 && (g->index < 0 || g->empty || g->guessed) &&
+        (g->guessed || now_ms - g->last_ms >= GUIDANCE_GUESS_MS) &&
+        iap2_param_find(body, len, RG_DISTANCE_TO_MANEUVER, &p) == 1 && p.len == 4) {
+        g->index = g->last;
+        g->guessed = 1;
+        g->empty = 0;
+    }
+    if (empty && !g->guessed)
+        return 1; /* the old maneuver stays, and so does its distance: one in this message is not its own */
     if (iap2_param_find(body, len, RG_DISTANCE_TO_MANEUVER, &p) == 1 && p.len == 4) {
         g->distance_m = rd32(p.data);
         g->distance_fresh = 1;
@@ -141,7 +155,7 @@ static int route_update(struct guidance *g, const uint8_t *body, size_t len, lon
     return 1;
 }
 
-static int maneuver_update(struct guidance *g, const uint8_t *body, size_t len)
+static int maneuver_update(struct guidance *g, const uint8_t *body, size_t len, long long now_ms)
 {
     struct iap2_param p;
     struct guidance_maneuver *m;
@@ -159,6 +173,8 @@ static int maneuver_update(struct guidance *g, const uint8_t *body, size_t len)
     m->used = 1;
     m->age = ++g->stamp;
     m->index = index;
+    g->last = index;
+    g->last_ms = now_ms;
     m->type = type;
     m->left_hand = side == 1;
     if (iap2_param_find(body, len, RM_EXIT_ANGLE, &p) == 1 && iap2_param_u16(&p, &index) == 0) {
@@ -224,7 +240,7 @@ int guidance_message(struct guidance *g, uint16_t id, const uint8_t *body, size_
     if (id == IAP2_MSG_LANE_GUIDANCE_UPDATE)
         return lane_update(g, body, len);
     return id == IAP2_MSG_ROUTE_GUIDANCE_UPDATE ? route_update(g, body, len, now_ms)
-                                                : maneuver_update(g, body, len);
+                                                : maneuver_update(g, body, len, now_ms);
 }
 
 static enum guidance_turn turn_of(int type, int left_hand, int *exit)

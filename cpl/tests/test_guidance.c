@@ -33,6 +33,7 @@ static int route(int state, int index, long distance, const char *road, long lon
     return send(0x5201, &b, now);
 }
 
+static long long maneuver_at;
 static int maneuver(int index, int type, const char *road, int side)
 {
     struct iap2_buf b;
@@ -42,7 +43,7 @@ static int maneuver(int index, int type, const char *road, int side)
     iap2_put_u8(&b, 3, (uint8_t)type);
     if (road) iap2_put_string(&b, 4, road);
     iap2_put_u8(&b, 8, (uint8_t)side);
-    return send(0x5202, &b, 0);
+    return send(0x5202, &b, maneuver_at);
 }
 
 static void turn(int type, int side, enum guidance_turn want, int exit)
@@ -192,6 +193,70 @@ static void drive(void)
     CHECK(!guidance_current(&g, 200000, &v));
 }
 
+/* A maneuver whose number the phone does not give (car, 25 Dec 2026): set, taken back, set again, then only distances. */
+static void unnumbered(void)
+{
+    int i;
+    guidance_init(&g);
+    maneuver_at = 1000; maneuver(0, 2, "A", 0);
+    route(1, 0, -1, NULL, 1001);
+    CHECK(guidance_current(&g, 1001, &v) && v.index == 0 && !g.guessed);
+    route(0, -1, -1, NULL, 1002);                           /* taken back */
+    CHECK(!guidance_current(&g, 1002, &v));
+    route(1, -1, -1, NULL, 1003);
+    maneuver_at = 1005; maneuver(0, 2, "A", 0);
+    route(1, -1, 900, NULL, 1017);
+    CHECK(!guidance_current(&g, 1017, &v));                 /* its number may still come */
+    route(1, -1, 899, NULL, 2004);
+    CHECK(!guidance_current(&g, 2004, &v));
+    for (i = 0; i < 200; i++) route(1, -1, 890 - i, NULL, 2005 + i * 50);
+    CHECK(guidance_current(&g, 11955, &v) && g.guessed && v.index == 0 && v.turn == GUIDANCE_TURN_RIGHT);
+    CHECK(v.distance_m == 691 && v.distance_fresh && !strcmp(v.road, "A"));
+    maneuver_at = 12000; maneuver(1, 1, "B", 0);            /* the next one, without a number too */
+    route(1, -1, 500, NULL, 12001);
+    CHECK(guidance_current(&g, 12001, &v) && v.index == 1 && v.turn == GUIDANCE_TURN_LEFT && v.distance_m == 500);
+    maneuver_at = 13000; maneuver(2, 2, "C", 0);            /* a number: from here on the list counts */
+    route(1, 1, 400, NULL, 13001);
+    CHECK(guidance_current(&g, 13001, &v) && !g.guessed && v.index == 1);
+    route(1, -1, 399, NULL, 15000);
+    CHECK(guidance_current(&g, 15000, &v) && v.index == 1 && v.distance_m == 399);
+    /* the list is emptied on the way; the same maneuver comes again, then distances with the empty list or without one */
+    for (i = -2; i <= -1; i++) {
+        guidance_init(&g);
+        maneuver_at = 0; maneuver(8, 4, "D", 0); route(1, 8, 300, NULL, 0);
+        route(1, -2, 290, NULL, 1000);
+        CHECK(guidance_current(&g, 1000, &v) && v.index == 8 && v.distance_m == 300);
+        route(1, -2, 280, NULL, 3999);
+        CHECK(guidance_current(&g, 3999, &v) && !guidance_current(&g, 4000, &v));   /* none came: as before */
+        maneuver_at = 4100; maneuver(9, 4, "E", 0);
+        route(1, i, 270, NULL, 5099);
+        CHECK(!guidance_current(&g, 5099, &v));
+        route(1, i, 260, NULL, 5100);
+        CHECK(guidance_current(&g, 5100, &v) && v.index == 9 && v.distance_m == 260);
+        route(1, i, 100, NULL, 20000);
+        CHECK(guidance_current(&g, 20000, &v) && v.index == 9 && v.distance_m == 100);
+        route(1, 10, 900, NULL, 20050);
+        CHECK(!guidance_current(&g, 20050, &v));            /* number 10 has not come yet */
+        maneuver_at = 20051; maneuver(10, 1, "F", 0);
+        CHECK(guidance_current(&g, 20051, &v) && v.index == 10 && v.distance_m == 900);
+    }
+    /* the new maneuver just before the empty list */
+    guidance_init(&g);
+    maneuver_at = 0; maneuver(3, 1, "G", 0); route(1, 3, 300, NULL, 0);
+    maneuver_at = 5000; maneuver(4, 2, "H", 0); route(1, -2, 700, NULL, 5001);
+    CHECK(guidance_current(&g, 5001, &v) && v.index == 3);
+    route(1, -2, 690, NULL, 6000);
+    CHECK(guidance_current(&g, 6000, &v) && v.index == 4 && v.distance_m == 690);
+    /* no distance, no guess; and none after the route's end */
+    guidance_init(&g);
+    maneuver_at = 0; maneuver(0, 1, "A", 0);
+    route(1, -1, -1, NULL, 9000);
+    CHECK(!guidance_current(&g, 9000, &v));
+    route(0, -1, 50, NULL, 9001); route(1, -1, 50, NULL, 19000);
+    CHECK(!guidance_current(&g, 19000, &v));
+    maneuver_at = 0;
+}
+
 int main(void)
 {
     int i;
@@ -199,6 +264,7 @@ int main(void)
     angles_and_log();
     street();
     component();
+    unnumbered();
     drive();
     /* a drive */
     guidance_init(&g);

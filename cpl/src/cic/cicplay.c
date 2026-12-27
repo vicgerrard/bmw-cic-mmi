@@ -1294,12 +1294,13 @@ static void on_iap2_stage(void *user, enum iap2_link link, enum iap2_stage stage
 /* ---------------- Route guidance (iAP2 0x5201 / 0x5202) ----------------
  * The state is iap2_guidance.c's. The log gets which parameters came, their lengths, the maneuver's kind and angle, and
  * the app if it is a known one: no street, no distance, no destination. */
-#define RG_LOG_LINES 400
+#define RG_LOG_LINES 2000
 static pthread_mutex_t g_rg_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct guidance g_rg;
 static uint32_t g_rg_seen;            /* the parameters of the 0x5201 logged last */
 static unsigned g_rg_updates, g_rg_maneuvers, g_rg_lines;
 static long long g_rg_logged_ms;
+static int g_rg_shown = -1;           /* the maneuver shown in the line logged last */
 
 static void rg_clear(void)
 {
@@ -1309,12 +1310,14 @@ static void rg_clear(void)
     guidance_init(&g_rg);
     g_rg_seen = 0;
     g_rg_updates = g_rg_maneuvers = g_rg_lines = 0;
+    g_rg_shown = -1;
     pthread_mutex_unlock(&g_rg_lock);
 }
 
-static void rg_log(uint16_t id, const uint8_t *body, size_t len, long long now, int was)
+static void rg_log(uint16_t id, const uint8_t *body, size_t len, long long now)
 {
     char fields[256];
+    struct iap2_param p;
     unsigned n;
     struct guidance_view v;
     const char *app = guidance_source(body, len, &n);
@@ -1323,24 +1326,38 @@ static void rg_log(uint16_t id, const uint8_t *body, size_t len, long long now, 
     if (g_rg_lines >= RG_LOG_LINES)
         return;
     if (id == IAP2_MSG_ROUTE_GUIDANCE_MANEUVER_UPDATE) {
-        struct iap2_param p;
         uint8_t type = 0xff;
-        uint16_t angle = 0;
+        uint16_t angle = 0, index = 0xffff;
         int has = iap2_param_find(body, len, 11, &p) == 1 && iap2_param_u16(&p, &angle) == 0;
         if (iap2_param_find(body, len, 3, &p) == 1)
             iap2_param_u8(&p, &type);
+        if (iap2_param_find(body, len, 1, &p) == 1)
+            iap2_param_u16(&p, &index);
         char text[48], after[48];
         guidance_shape(body, len, 2, text, sizeof(text));
         guidance_shape(body, len, 4, after, sizeof(after));
         g_rg_lines++;
-        LOGI(TAG, "guidance: maneuver type=%u angle=%d%s fields %s shape 2=\"%s\" 4=\"%s\"", (unsigned)type,
+        LOGI(TAG, "guidance: maneuver %u type=%u angle=%d%s fields %s shape 2=\"%s\" 4=\"%s\"", (unsigned)index, (unsigned)type,
              has ? (int)(int16_t)angle : 0, has ? "" : " (none)", fields, text, after);
-    } else if ((set & ~g_rg_seen) || (turn ? v.index : -1) != was || now - g_rg_logged_ms >= 30000) {
+    } else if ((set & ~g_rg_seen) || (turn ? v.index : -1) != g_rg_shown || now - g_rg_logged_ms >= 30000) {
+        uint8_t state = 0xff;
+        char list[40] = "none"; /* the numbers in parameter 13 */
+        if (iap2_param_find(body, len, 1, &p) == 1)
+            iap2_param_u8(&p, &state);
+        if (iap2_param_find(body, len, 13, &p) == 1) {
+            size_t at = 0, i;
+            list[0] = '\0';
+            for (i = 0; i + 1 < p.len && i < 8; i += 2)
+                at += (size_t)snprintf(list + at, sizeof(list) - at, "%s%u", i ? "," : "",
+                                       (unsigned)((p.data[i] << 8) | p.data[i + 1]));
+        }
+        g_rg_shown = turn ? v.index : -1;
         g_rg_seen |= set;
         g_rg_lines++;
         g_rg_logged_ms = now;
-        LOGI(TAG, "guidance: update %u fields %s app=\"%s\" (%u B) shown: turn %d type=%d unit=%d fresh=%d road=%u B",
-             g_rg_updates, fields, app, n, turn ? v.index : -1, turn ? v.apple_type : -1, turn ? v.distance_units : -1,
+        LOGI(TAG, "guidance: update %u state=%u list=%s fields %s app=\"%s\" (%u B) shown: turn %d%s type=%d unit=%d fresh=%d road=%u B",
+             g_rg_updates, (unsigned)state, list, fields, app, n, turn ? v.index : -1,
+             turn && g_rg.guessed ? " (no number)" : "", turn ? v.apple_type : -1, turn ? v.distance_units : -1,
              turn ? v.distance_fresh : 0, turn ? cp_log_len(v.road) : 0);
     }
 }
@@ -1352,16 +1369,14 @@ static void on_iap2_message(void *user, enum iap2_link link, uint16_t id, const 
     if (id != IAP2_MSG_ROUTE_GUIDANCE_UPDATE && id != IAP2_MSG_ROUTE_GUIDANCE_MANEUVER_UPDATE)
         return;
     long long now = mono_ms();
-    struct guidance_view v;
     pthread_mutex_lock(&g_rg_lock);
-    int was = guidance_current(&g_rg, now, &v) ? v.index : -1;
     if (guidance_message(&g_rg, id, body, len, now)) {
         if (id == IAP2_MSG_ROUTE_GUIDANCE_UPDATE)
             g_rg_updates++;
         else
             g_rg_maneuvers++;
         if (CP_LOG_ON(CP_LOG_INFO))
-            rg_log(id, body, len, now, was);
+            rg_log(id, body, len, now);
     }
     pthread_mutex_unlock(&g_rg_lock);
 }
