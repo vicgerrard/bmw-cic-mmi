@@ -353,7 +353,7 @@ uint16_t iap2_build_subscription(struct iap2_buf *b, int index)
         put_voids(b, playback, sizeof(playback) / sizeof(playback[0]));
         iap2_group_end(b, group);
         return IAP2_MSG_START_NOW_PLAYING_UPDATES;
-    case 1:
+    case IAP2_SUBSCRIPTION_ROUTE_GUIDANCE:
         iap2_put_u16(b, 0, IAP2_ROUTE_GUIDANCE_COMPONENT_ID);
         iap2_put_void(b, 1);
         iap2_put_void(b, 2);

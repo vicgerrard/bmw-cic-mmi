@@ -117,6 +117,7 @@ void iap2_build_power_source_update(struct iap2_buf *b, int available_current_ma
 
 /* The five Start*Updates messages sent after authentication, in order. */
 #define IAP2_SUBSCRIPTION_COUNT 5
+#define IAP2_SUBSCRIPTION_ROUTE_GUIDANCE 1 /* the one that is 0x5200 */
 uint16_t iap2_build_subscription(struct iap2_buf *b, int index);
 
 /* 0x4300 CarPlayAvailability: each transport is a group with a u8 "available"

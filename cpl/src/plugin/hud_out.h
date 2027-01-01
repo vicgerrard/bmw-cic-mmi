@@ -206,18 +206,38 @@ static void hud_areas_log(const char* what, const HudAreas* a) {
     n = put_str(t, n, " colour="); n = put_int(t, n, a->colour); n = put_str(t, n, " middle="); n = put_int(t, n, a->cx);
     n = put_str(t, n, ","); n = put_int(t, n, a->cy); n = put_str(t, n, " half="); n = put_int(t, n, a->half); t[n] = 0; clog(t);
 }
-/* 1: the display's areas are known; 0: BMW's program is there, its display object not (yet); -1: another program. */
+/* What an object that has the renderer's three vtable pointers is worth: 0 no areas in it, 1 areas, 2 areas and the
+ * display's address. */
+static int hud_judge(int fd, const unsigned char* o, HudAreas* a, HudAddress* bmw, unsigned char* size) {
+    unsigned char mid[8] = {0};
+    int frame = hud_frame_of(o), own = hud_areas_from(o, frame, a);
+    if (!own && frame == 2) own = hud_areas_from(o, 1, a);
+    if (own && o[HUDR_KIND] == 1) hud_for_e60(a);
+    else if (own && hud_peek(fd, HUDD_MIDDLE, mid, 8) == 8 && hud_middle_from(mid, a) && o[HUDR_KIND] == 2) hud_square_from(size, a);
+    else own = 0;                                          /* another kind of display: not read */
+    HudAddress none = {0, 0, 0, 0}; *bmw = none;
+    unsigned char b[HUDT_BYTES]; unsigned long to = hud_word(o + HUDR_DEVICE);
+    if (to && hud_peek(fd, to + HUDT_VISIBLE, b, HUDT_BYTES) == HUDT_BYTES && (to = hud_connection_of(b)) != 0 &&
+        hud_peek(fd, to, b, HUDC_BYTES) == HUDC_BYTES) hud_address_from(b, bmw);
+    return !own ? 0 : bmw->known ? 2 : 1;
+}
+/* 1: the display's areas are known; 0: BMW's program is there, its display object not (yet); -1: another program.
+ * The memory may hold more than one object with those pointers: what is left of one, or one not set up, is no use, and was
+ * all that was looked at for a whole drive when it came first (car, 29 Dec 2026: found 32 s after the CIC's start, the real
+ * one is made after 36 to 47 s, elsewhere). So the best of all is taken, and one without areas is not kept. */
 static int hud_look_once() {
-    static unsigned char block[16384]; unsigned char* o = g_hud_obj;
+    static unsigned char block[16384], one[HUDR_BYTES]; unsigned char* o = g_hud_obj;
     static const unsigned char code[8] = {0x86, 0x2f, 0x53, 0x68, 0x96, 0x2f, 0x63, 0x69};   /* at 0x089cda2c: the program that was read */
-    int fd = -1, found = 0, big = 0; long t0 = mono_ms(); unsigned long read_kb = 0;
+    int fd = -1, big = 0, best = -1, seen = 0; long t0 = mono_ms(); unsigned long read_kb = 0, best_at = 0;
+    HudAreas a = g_hud_at; HudAddress bmw = {0, 0, 0, 0};
+    unsigned char size[8] = {0}, c[8];
     if (g_hud_nav_pid) {
         fd = hud_open_as(g_hud_nav_pid);
-        found = fd >= 0 && g_hud_nav_at && hud_peek(fd, g_hud_nav_at, o, HUDR_BYTES) == HUDR_BYTES && hud_is_renderer(o);
-        if (!found) { if (fd >= 0) close(fd); fd = -1; g_hud_nav_pid = 0; g_hud_nav_at = 0; }
+        int same = fd >= 0 && hud_peek(fd, 0x089cda2cUL, c, 8) == 8;
+        for (int i = 0; same && i < 8; ++i) same = c[i] == code[i];
+        if (!same) { if (fd >= 0) close(fd); fd = -1; g_hud_nav_pid = 0; g_hud_nav_at = 0; }
     }
     for (int pid = 2; fd < 0 && pid < 128; ++pid) {
-        unsigned char c[8];
         int f = hud_open_as(pid);
         if (f < 0) continue;
         int same = hud_peek(f, 0x089cda2cUL, c, 8) == 8;
@@ -228,40 +248,37 @@ static int hud_look_once() {
         for (int i = 0; i < 8; ++i) same &= c[i] == code[i];
         if (same) { fd = f; g_hud_nav_pid = pid; } else close(f);
     }
-    for (unsigned long at = 0x0a000000UL; fd >= 0 && !found && at < 0x14000000UL;) {
-        int n = hud_peek(fd, at, block, sizeof block);
+    if (fd >= 0) hud_peek(fd, HUDD_SIZE, size, 8);
+    /* first where it was at the last Connect, then everywhere */
+    unsigned long at = g_hud_nav_at ? g_hud_nav_at : 0x0a000000UL; int kept = g_hud_nav_at != 0;
+    while (fd >= 0 && best < 2 && at < 0x14000000UL) {
+        int n = hud_peek(fd, at, block, kept ? 4 : sizeof block);
+        for (int i = 0; i + 4 <= n && best < 2; i += 4) {
+            if (hud_word(block + i) != HUDR_VPTR || hud_peek(fd, at + i, one, HUDR_BYTES) != HUDR_BYTES || !hud_is_renderer(one)) continue;
+            HudAreas x = g_hud_at; HudAddress y; int w = hud_judge(fd, one, &x, &y, size);
+            if (at + i != best_at) ++seen;
+            if (w <= best) continue;
+            best = w; best_at = at + i; a = x; bmw = y;
+            for (int k = 0; k < HUDR_BYTES; ++k) o[k] = one[k];
+        }
+        if (kept) { kept = 0; at = 0x0a000000UL; continue; }
         if (n < 4) { at += 4096; continue; }                   /* nothing there */
-        for (int i = 0; i + 4 <= n && !found; i += 4)
-            if (hud_word(block + i) == HUDR_VPTR && hud_peek(fd, at + i, o, HUDR_BYTES) == HUDR_BYTES && hud_is_renderer(o)) {
-                found = 1; g_hud_nav_at = at + i;
-            }
         at += n & ~3; read_kb += n >> 10;
         if (!(read_kb & 255)) { struct timespec ts = {0, 5000000}; nanosleep(&ts, 0); }
     }
-    HudAreas a = g_hud_at; int own = 0;
-    unsigned char mid[8] = {0}, size[8] = {0};
-    if (found) {
-        int frame = hud_frame_of(o);
-        own = hud_areas_from(o, frame, &a);
-        if (!own && frame == 2) own = hud_areas_from(o, 1, &a);
-        hud_peek(fd, HUDD_SIZE, size, 8);
-        if (own && o[HUDR_KIND] == 1) hud_for_e60(&a);
-        else if (own && hud_peek(fd, HUDD_MIDDLE, mid, 8) == 8 && hud_middle_from(mid, &a) && o[HUDR_KIND] == 2) hud_square_from(size, &a);
-        else own = 0;                                      /* another kind of display: not read */
-        HudAddress bmw = {0, 0, 0, 0};
-        unsigned char b[HUDT_BYTES]; unsigned long to = hud_word(o + HUDR_DEVICE);
-        if (to && hud_peek(fd, to + HUDT_VISIBLE, b, HUDT_BYTES) == HUDT_BYTES && (to = hud_connection_of(b)) != 0 &&
-            hud_peek(fd, to, b, HUDC_BYTES) == HUDC_BYTES) hud_address_from(b, &bmw);
-        g_hud_bmw_at = bmw;
-    }
+    int own = best > 0;
+    g_hud_nav_at = own ? best_at : 0;
+    g_hud_bmw_at = bmw;
     if (g_logs) {
-        char t[240]; unsigned n = put_str(t, 0, "hud: BMW's navigation pid="); n = put_int(t, n, g_hud_nav_pid);
-        n = put_str(t, n, " object="); n = put_hex(t, n, g_hud_nav_at); n = put_str(t, n, " kind="); n = put_int(t, n, found ? o[HUDR_KIND] : -1);
-        n = put_str(t, n, " address="); n = put_hex(t, n, g_hud_bmw_at.device); n = put_str(t, n, " block="); n = put_int(t, n, (int)g_hud_bmw_at.block);
-        n = put_str(t, n, "."); n = put_int(t, n, (int)g_hud_bmw_at.instance); n = put_str(t, n, " display="); n = put_int(t, n, (int)hud_word(size));
-        n = put_str(t, n, "x"); n = put_int(t, n, (int)hud_word(size + 4)); n = put_str(t, n, " ms="); n = put_int(t, n, (int)(mono_ms() - t0));
+        static unsigned long told = 0;
+        char t[260]; unsigned n = put_str(t, 0, "hud: BMW's navigation pid="); n = put_int(t, n, g_hud_nav_pid);
+        n = put_str(t, n, " object="); n = put_hex(t, n, best_at); n = put_str(t, n, " kind="); n = put_int(t, n, best >= 0 ? o[HUDR_KIND] : -1);
+        n = put_str(t, n, " address="); n = put_hex(t, n, bmw.device); n = put_str(t, n, " block="); n = put_int(t, n, (int)bmw.block);
+        n = put_str(t, n, "."); n = put_int(t, n, (int)bmw.instance); n = put_str(t, n, " display="); n = put_int(t, n, (int)hud_word(size));
+        n = put_str(t, n, "x"); n = put_int(t, n, (int)hud_word(size + 4)); n = put_str(t, n, " objects="); n = put_int(t, n, seen);
+        n = put_str(t, n, " worth="); n = put_int(t, n, best); n = put_str(t, n, " ms="); n = put_int(t, n, (int)(mono_ms() - t0));
         n = put_str(t, n, " KB="); n = put_int(t, n, (int)read_kb); t[n] = 0; clog(t);
-        if (found) hud_state_log("at Connect", o);
+        if (best >= 0 && (own || told != best_at)) { told = best_at; hud_state_log("at Connect", o); }
         if (own) hud_areas_log("areas of this display:", &a);
     }
     if (own) { g_hud_own = a; g_hud_own_ok = 1; }

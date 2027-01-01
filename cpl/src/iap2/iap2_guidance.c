@@ -14,6 +14,7 @@
 #define RG_DISTANCE_TO_MANEUVER_TEXT 11
 #define RG_DISTANCE_TO_MANEUVER_UNITS 12
 #define RG_MANEUVER_LIST 13
+#define RG_SHOWN_IN_APP 15
 #define RG_SOURCE_NAME 19
 #define RG_STATE_NO_ROUTE 0
 #define RG_STATE_ARRIVED 2
@@ -389,4 +390,76 @@ const char *guidance_source(const uint8_t *body, size_t len, unsigned *name_len)
         if (strlen(known[i]) == n && memcmp(known[i], p.data, n) == 0)
             return known[i];
     return "other";
+}
+
+void guidance_watch_init(struct guidance_watch *w)
+{
+    memset(w, 0, sizeof(*w));
+}
+
+void guidance_watch_message(struct guidance_watch *w, uint16_t id, const uint8_t *body, size_t len, long long now_ms)
+{
+    struct iap2_param p;
+    uint8_t state;
+    int route;
+    if (id != IAP2_MSG_ROUTE_GUIDANCE_UPDATE || iap2_params_validate(body, len) != 0 ||
+        iap2_param_find(body, len, RG_STATE, &p) != 1 || iap2_param_u8(&p, &state) != 0)
+        return;
+    route = state != RG_STATE_NO_ROUTE && state != RG_STATE_ARRIVED;
+    w->seen = 1;
+    w->last_ms = now_ms;
+    if (!route) {
+        if (w->route)
+            w->cut = state == RG_STATE_NO_ROUTE && iap2_param_find(body, len, RG_SHOWN_IN_APP, &p) != 1;
+        if (state == RG_STATE_ARRIVED)
+            w->cut = w->lost = 0;
+        w->route = 0;
+        return;
+    }
+    if (!w->route) {
+        w->route = 1;
+        w->begin_ms = now_ms;
+        w->cut = w->lost = 0;        /* looked at anew; the number of asks stays until a route lives */
+        if (now_ms - w->asked_ms >= GUIDANCE_ANSWER_MS) {
+            w->asks = 0;             /* not the answer to one of them: the route was started again */
+            w->next_ms = now_ms;
+        }
+    }
+    if (now_ms - w->begin_ms >= GUIDANCE_LIVES_MS)
+        w->lost = w->asks = 0;
+}
+
+enum guidance_ask guidance_watch_due(struct guidance_watch *w, long long now_ms)
+{
+    if (w->stopped) /* whatever came in between: without its 0x5200 nothing comes any more */
+        return now_ms - w->asked_ms >= GUIDANCE_STOP_MS && now_ms >= w->next_ms ? GUIDANCE_ASK_START
+                                                                                 : GUIDANCE_ASK_NOTHING;
+    if (!w->lost && w->seen) {
+        if (w->cut && now_ms - w->last_ms >= GUIDANCE_LOST_MS)
+            w->lost = 1;
+        else if (w->route && now_ms - w->last_ms >= GUIDANCE_SILENT_MS)
+            w->lost = 2;
+    }
+    if (!w->lost || w->asks >= GUIDANCE_ASKS || w->asks_all >= GUIDANCE_ASKS_ALL || now_ms < w->next_ms)
+        return GUIDANCE_ASK_NOTHING;
+    return w->asks % 2 ? GUIDANCE_ASK_START : GUIDANCE_ASK_STOP; /* every second time without a stop: which one helps? */
+}
+
+void guidance_watch_sent(struct guidance_watch *w, enum guidance_ask ask, int ok, long long now_ms)
+{
+    static const int wait_s[] = {8, 20, 40, 60};
+    if (!ok) {
+        w->next_ms = now_ms + 1000;
+        return;
+    }
+    w->asked_ms = now_ms;
+    if (ask == GUIDANCE_ASK_STOP) {
+        w->stopped = 1;
+        w->next_ms = now_ms;
+        return;
+    }
+    w->stopped = 0;
+    w->next_ms = now_ms + wait_s[w->asks < 3 ? w->asks : 3] * 1000;
+    w->asks++;
+    w->asks_all++;
 }

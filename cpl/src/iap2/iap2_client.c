@@ -1001,6 +1001,29 @@ int iap2_send_location(struct iap2_client *c, const char *nmea)
     return rc;
 }
 
+int iap2_ask_route_guidance(struct iap2_client *c, int start)
+{
+    int rc = -1;
+    if (!c)
+        return -1;
+    pthread_mutex_lock(&c->lock); /* as in iap2_send_location */
+    struct link_run *run = c->wired ? c->usb : c->tunnel;
+    if (run && run->stage >= IAP2_STAGE_SUBSCRIBED) {
+        struct iap2_buf body;
+        uint16_t id = IAP2_MSG_STOP_ROUTE_GUIDANCE_UPDATES;
+        iap2_buf_init(&body);
+        if (start)
+            id = iap2_build_subscription(&body, IAP2_SUBSCRIPTION_ROUTE_GUIDANCE);
+        else
+            iap2_put_u16(&body, 0, IAP2_ROUTE_GUIDANCE_COMPONENT_ID);
+        rc = body.failed ? -1 : iap2_channel_send(run->channel, id, body.data, body.len, 1000);
+        iap2_buf_free(&body);
+        LOGI(run->tag, "iap2 tx=0x%04x %s, again: %s", id, iap2_message_name(id), rc == 0 ? "sent" : "NOT sent");
+    }
+    pthread_mutex_unlock(&c->lock);
+    return rc;
+}
+
 void iap2_close_bluetooth(struct iap2_client *c)
 {
     if (!c)

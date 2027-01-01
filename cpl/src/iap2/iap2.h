@@ -247,6 +247,10 @@ int iap2_attach_tunnel(struct iap2_client *client, struct cp_stream *tunnel);
 #define IAP2_NMEA_MAX 160
 int iap2_send_location(struct iap2_client *client, const char *nmea);
 
+/* Route guidance updates off (start 0, 0x5203) or asked for again (start 1, 0x5200) on the tunnel link, or the USB link when
+ * wired. Returns 0, or -1 if the link is not up to its subscriptions or is down. Any thread except an iap2 callback. */
+int iap2_ask_route_guidance(struct iap2_client *client, int start);
+
 /* Drops the Bluetooth link once the tunnel has taken over. Does not wait;
  * on_closed(IAP2_LINK_BLUETOOTH, IAP2_CLOSE_STOPPED) follows. */
 void iap2_close_bluetooth(struct iap2_client *client);

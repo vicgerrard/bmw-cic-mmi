@@ -116,6 +116,43 @@ int guidance_lanes(const struct guidance *g, long long now_ms, struct guidance_l
 
 const char *guidance_turn_name(enum guidance_turn turn);
 
+/* When to ask the phone for its guidance again (0x5203, then 0x5200 as after the connection). An app that ends its route
+ * has the phone say so twice: first "no route" with the app's name and whether it shows the route (parameters 15, 18 to 20),
+ * then "no route" alone. Three times in 17 routes (Yandex Navigator, car, 25 to 28 Dec 2026; 0.07, 0.14 and 5 s after the
+ * start) "no route" came alone, in the middle of the guidance, and then nothing for the rest of the drive, though CarPlay's
+ * screen went on. It also comes alone when the app itself is gone (twice, the app's language changed). So: asked again
+ * after such an end, and when nothing comes for GUIDANCE_SILENT_MS on a route (8.8 s was the longest pause in 12 drives).
+ * Whether the phone then goes on is not known yet; the log tells (cicplay.c). */
+#define GUIDANCE_LOST_MS 2000    /* after the end: the app may set its route again by itself */
+#define GUIDANCE_SILENT_MS 12000
+#define GUIDANCE_LIVES_MS 3000   /* guidance that goes on this long after an ask is back */
+#define GUIDANCE_STOP_MS 500     /* from the 0x5203 to the 0x5200 */
+#define GUIDANCE_ANSWER_MS 5000  /* a start this long after an ask is not its answer */
+#define GUIDANCE_ASKS 8          /* for one route */
+#define GUIDANCE_ASKS_ALL 60     /* for one connection */
+
+enum guidance_ask { GUIDANCE_ASK_NOTHING, GUIDANCE_ASK_STOP, GUIDANCE_ASK_START };
+
+struct guidance_watch {
+    int seen;            /* a 0x5201 with a state came */
+    int route;           /* the last one's state is that of a route */
+    int cut;             /* the route ended without a word from the app */
+    long long begin_ms;  /* the first message with this route */
+    long long last_ms;
+    int lost;            /* 1 cut, 2 silence */
+    int stopped;         /* 0x5203 is out, its 0x5200 is not */
+    int asks, asks_all;
+    long long asked_ms;  /* the last 0x5203 or 0x5200 */
+    long long next_ms;   /* not before */
+};
+
+void guidance_watch_init(struct guidance_watch *w);
+/* Every message from the phone; others than 0x5201 change nothing. */
+void guidance_watch_message(struct guidance_watch *w, uint16_t id, const uint8_t *body, size_t len, long long now_ms);
+/* What to send now; call it a few times a second, and guidance_watch_sent() with what became of it. */
+enum guidance_ask guidance_watch_due(struct guidance_watch *w, long long now_ms);
+void guidance_watch_sent(struct guidance_watch *w, enum guidance_ask ask, int ok, long long now_ms);
+
 /* For the log: which parameters a message has and how long each is ("0:2 1:1 3:23 ..."), never what is in them
  * (streets, destinations: cp_log.h). Returns the set of their numbers below 32, 0 for a malformed message. */
 uint32_t guidance_fields(const uint8_t *body, size_t len, char *out, size_t cap);

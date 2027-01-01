@@ -257,6 +257,111 @@ static void unnumbered(void)
     maneuver_at = 0;
 }
 
+/* guidance_watch: when the phone is asked again. The states are those of real starts (car, 25 to 28 Dec 2026). */
+static struct guidance_watch w;
+static long long asked[80];
+static int asks, stops, refuse;
+/* st 10: "no route" with the app's name, as when the app ends it; 0: alone */
+static void state(int st, long long now)
+{
+    struct iap2_buf b;
+    iap2_buf_init(&b);
+    iap2_put_u16(&b, 0, 42);
+    iap2_put_u8(&b, 1, (uint8_t)(st % 10));
+    if (st) iap2_put_u8(&b, 15, 1);
+    guidance_watch_message(&w, 0x5201, b.data, b.len, now);
+    iap2_buf_free(&b);
+}
+/* the worker, twice a second */
+static void watch(long long from, long long to)
+{
+    long long t;
+    for (t = from; t < to; t += 500) {
+        enum guidance_ask a = guidance_watch_due(&w, t);
+        if (a == GUIDANCE_ASK_NOTHING) continue;
+        guidance_watch_sent(&w, a, !refuse, t);
+        if (refuse) { refuse--; continue; }
+        if (a == GUIDANCE_ASK_STOP) stops++;
+        else if (asks < 80) asked[asks++] = t;
+    }
+}
+static void fresh(void) { guidance_watch_init(&w); asks = stops = refuse = 0; }
+static void start(long long t, int dies)
+{
+    static const int s[] = {0, 3, 10, 3, 3, 3, 6, 1, 1, 10, 0, 1, 1};
+    int i;
+    for (i = 0; i < 13; i++) state(s[i], t + i * 10);
+    if (dies) state(0, t + 144);
+}
+static void again(void)
+{
+    long long t;
+    fresh();                                                /* no route at all */
+    watch(100000, 200000);
+    CHECK(!asks && !stops);
+    state(0, 200000); watch(200000, 300000);
+    CHECK(!asks && !stops);
+    fresh(); start(126780, 0);                              /* a good start, a drive, its end */
+    for (t = 126950; t < 900000; t += 500) { state(1, t); watch(t, t + 500); }
+    state(10, t); state(0, t); state(0, t + 5); watch(t, t + 200000);
+    CHECK(!asks && !stops);
+    fresh(); start(262734, 0);                              /* cut 5 s after the start, and on a long drive */
+    for (t = 262900; t < 267689; t += 50) { state(1, t); watch(t, t + 50); }
+    CHECK(!asks && !stops);
+    state(0, 267689); watch(267689, 271000);
+    CHECK(asks == 1 && stops == 1 && w.lost == 1);
+    fresh(); start(1000, 0);
+    for (t = 1200; t < 900000; t += 500) state(1, t);
+    state(0, t); watch(t, t + 4000);
+    CHECK(asks == 1 && stops == 1);
+    fresh(); start(1000, 0); state(1, 1200); state(0, 1300);    /* cut, but the app sets its route again at once */
+    for (t = 2500; t < 30000; t += 50) { state(1, t); watch(t, t + 50); }
+    CHECK(!asks && !stops);
+    fresh(); start(1000, 0); state(10, 1200); state(0, 1200); watch(1200, 90000);   /* ended by the driver at once */
+    CHECK(!asks && !stops);
+    fresh(); start(1000, 0);                                /* the longest pause seen */
+    for (t = 1200; t < 20000; t += 50) state(1, t);
+    watch(20000, 28800); state(1, 28800); watch(28800, 30000);
+    CHECK(!asks && !stops);
+    fresh(); start(126780, 1); watch(126924, 2543000);      /* 28 Dec: dead 144 ms after the start, no answer at all */
+    CHECK(asks == GUIDANCE_ASKS && stops == GUIDANCE_ASKS / 2);
+    CHECK(asked[0] >= 128924 && asked[0] < 130500 && asked[1] >= asked[0] + 8000 && asked[1] < asked[0] + 9000);
+    CHECK(asked[2] >= asked[1] + 20000 && asked[7] < 126780 + 400000);
+    fresh(); start(1000, 1); watch(1200, 5000);             /* the first ask helps */
+    CHECK(asks == 1 && stops == 1);
+    for (t = 5000; t < 60000; t += 50) state(1, t);
+    watch(60000, 65000);
+    CHECK(asks == 1 && !w.lost && !w.asks);
+    state(10, 65000); state(0, 65000); watch(65000, 200000);
+    CHECK(asks == 1);
+    fresh(); start(1000, 1); watch(1200, 5000);             /* the answer is "no route": asked on */
+    state(0, 5000); watch(5000, 13500);
+    CHECK(asks == 2 && stops == 1);
+    fresh(); start(1000, 1); watch(1200, 50000);            /* the driver starts the route again and it dies again */
+    t = asks; start(100000, 1); watch(100144, 103500);
+    CHECK(asks == t + 1);
+    fresh(); start(1000, 1); refuse = 3; watch(1200, 9000); /* not sent: again, and never left at the stop */
+    CHECK(asks == 1 && stops == 1 && !w.stopped);
+    fresh(); start(1000, 1); watch(1200, 3700);
+    if (stops == 1 && !asks) { refuse = 4; start(3700, 0); state(1, 3900); watch(4200, 12000); }
+    CHECK(stops == 1 && asks == 1 && !w.stopped);
+    fresh(); start(1000, 0);                                /* silence on the way */
+    for (t = 1200; t < 40000; t += 50) state(1, t);
+    watch(40000, 51500);
+    CHECK(!asks && !stops);
+    watch(51500, 54000);
+    CHECK(asks == 1 && stops == 1 && w.lost == 2);
+    state(1, 54000); watch(54000, 60000);
+    CHECK(asks == 1 && !w.lost);
+    fresh(); start(1000, 0); state(2, 1200); watch(1200, 90000);    /* arrived at once */
+    CHECK(!asks && !stops);
+    fresh(); start(1000, 1); watch(1200, 5000); state(2, 5000); watch(5000, 200000);    /* arrived after an ask */
+    CHECK(asks == 1);
+    fresh();                                                /* a phone that fails every time is not asked for ever */
+    for (t = 1000; t < 4000000; t += 20000) { start(t, 1); watch(t + 200, t + 20000); }
+    CHECK(asks == GUIDANCE_ASKS_ALL);
+}
+
 int main(void)
 {
     int i;
@@ -265,6 +370,7 @@ int main(void)
     street();
     component();
     unnumbered();
+    again();
     drive();
     /* a drive */
     guidance_init(&g);

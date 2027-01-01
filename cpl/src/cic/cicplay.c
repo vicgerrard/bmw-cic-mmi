@@ -1297,6 +1297,9 @@ static void on_iap2_stage(void *user, enum iap2_link link, enum iap2_stage stage
 #define RG_LOG_LINES 2000
 static pthread_mutex_t g_rg_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct guidance g_rg;
+static struct guidance_watch g_rg_watch;
+static int g_rg_state = -1;           /* the phone's state in the line logged last */
+static int g_rg_more;                 /* this many updates more are logged, whatever is in them: the answer to an ask */
 static uint32_t g_rg_seen;            /* the parameters of the 0x5201 logged last */
 static unsigned g_rg_updates, g_rg_maneuvers, g_rg_lines;
 static long long g_rg_logged_ms;
@@ -1308,6 +1311,9 @@ static void rg_clear(void)
     if (g_rg_updates)
         LOGI(TAG, "guidance: cleared after %u updates, %u maneuvers", g_rg_updates, g_rg_maneuvers);
     guidance_init(&g_rg);
+    guidance_watch_init(&g_rg_watch);
+    g_rg_state = -1;
+    g_rg_more = 0;
     g_rg_seen = 0;
     g_rg_updates = g_rg_maneuvers = g_rg_lines = 0;
     g_rg_shown = -1;
@@ -1339,11 +1345,14 @@ static void rg_log(uint16_t id, const uint8_t *body, size_t len, long long now)
         g_rg_lines++;
         LOGI(TAG, "guidance: maneuver %u type=%u angle=%d%s fields %s shape 2=\"%s\" 4=\"%s\"", (unsigned)index, (unsigned)type,
              has ? (int)(int16_t)angle : 0, has ? "" : " (none)", fields, text, after);
-    } else if ((set & ~g_rg_seen) || (turn ? v.index : -1) != g_rg_shown || now - g_rg_logged_ms >= 30000) {
-        uint8_t state = 0xff;
+        return;
+    }
+    uint8_t state = 0xff;
+    if (iap2_param_find(body, len, 1, &p) == 1)
+        iap2_param_u8(&p, &state);
+    if ((set & ~g_rg_seen) || (turn ? v.index : -1) != g_rg_shown || state != g_rg_state || g_rg_more > 0 ||
+        now - g_rg_logged_ms >= 30000) {
         char list[40] = "none"; /* the numbers in parameter 13 */
-        if (iap2_param_find(body, len, 1, &p) == 1)
-            iap2_param_u8(&p, &state);
         if (iap2_param_find(body, len, 13, &p) == 1) {
             size_t at = 0, i;
             list[0] = '\0';
@@ -1352,6 +1361,9 @@ static void rg_log(uint16_t id, const uint8_t *body, size_t len, long long now)
                                        (unsigned)((p.data[i] << 8) | p.data[i + 1]));
         }
         g_rg_shown = turn ? v.index : -1;
+        g_rg_state = state;
+        if (g_rg_more > 0)
+            g_rg_more--;
         g_rg_seen |= set;
         g_rg_lines++;
         g_rg_logged_ms = now;
@@ -1370,6 +1382,7 @@ static void on_iap2_message(void *user, enum iap2_link link, uint16_t id, const 
         return;
     long long now = mono_ms();
     pthread_mutex_lock(&g_rg_lock);
+    guidance_watch_message(&g_rg_watch, id, body, len, now);
     if (guidance_message(&g_rg, id, body, len, now)) {
         if (id == IAP2_MSG_ROUTE_GUIDANCE_UPDATE)
             g_rg_updates++;
@@ -1378,6 +1391,34 @@ static void on_iap2_message(void *user, enum iap2_link link, uint16_t id, const 
         if (CP_LOG_ON(CP_LOG_INFO))
             rg_log(id, body, len, now);
     }
+    pthread_mutex_unlock(&g_rg_lock);
+}
+
+/* Worker: asks the phone for its guidance again when it went silent (guidance_watch). Only with the arrows on: nothing else
+ * shows the guidance. */
+static void rg_watch_tick(void)
+{
+    long long now = mono_ms();
+    pthread_mutex_lock(&g_rg_lock);
+    enum guidance_ask ask = guidance_watch_due(&g_rg_watch, now);
+    struct guidance_watch w = g_rg_watch;
+    pthread_mutex_unlock(&g_rg_lock);
+    if (ask == GUIDANCE_ASK_NOTHING || (!w.stopped && access(CPL_ARROWS_ON, F_OK) != 0))
+        return;
+    pthread_mutex_lock(&g_lock);
+    struct iap2_client *iap2 = g_iap2;
+    pthread_mutex_unlock(&g_lock);
+    if (!iap2)
+        return;
+    if (!w.stopped)
+        LOGI(TAG, "guidance: %s, asked for again, no. %d of %d (%s)",
+             w.lost == 1 ? "over without a word from the app" : "nothing more came on a route", w.asks + 1, GUIDANCE_ASKS,
+             ask == GUIDANCE_ASK_STOP ? "stop and start" : "start alone");
+    int ok = iap2_ask_route_guidance(iap2, ask == GUIDANCE_ASK_START) == 0;
+    pthread_mutex_lock(&g_rg_lock);
+    guidance_watch_sent(&g_rg_watch, ask, ok, mono_ms());
+    if (ok)
+        g_rg_more = 6;
     pthread_mutex_unlock(&g_rg_lock);
 }
 
@@ -1409,7 +1450,8 @@ static void on_iap2_closed(void *user, enum iap2_link link, enum iap2_close_reas
                            const char *detail)
 {
     (void)user;
-    rg_clear();
+    if (link != IAP2_LINK_BLUETOOTH)   /* closed as soon as the tunnel is up: the route may have come there already */
+        rg_clear();
     LOGI(TAG, "iap2[%d] closed: %s (%s)", (int)link, iap2_close_reason_name(reason), detail);
     cpl_meta_link_closed(link);
     if (link == IAP2_LINK_USB) {
@@ -2524,6 +2566,7 @@ static void *worker(void *arg)
         }
         media_apply(&s);
         gps_tick(&gps, mono_ms());
+        rg_watch_tick();
         hidden_screen_tick(airplay, mono_ms());
         if (g_mirror && g_start_sent_ms && g_state == AIRPLAY_STATE_LISTENING &&
             mono_ms() - g_start_sent_ms > AIRPLAY_CONNECT_MS) {
