@@ -56,6 +56,7 @@
 #define LEVEL_POLL_MS 50
 #define BUFFER_BACK_MS 1000                  /* close: wait for buffers, then dspipc_drain */
 #define BROKEN_BACK_MS 250                   /* close when broken: brief grace wait before dspipc_drain */
+#define CLOSE_BACK_MS 400                    /* close: a DSP that plays gives both buffers back (168 ms each) in this time */
 
 static volatile int g_last_open_rc;
 
@@ -1385,6 +1386,11 @@ void dra300_pcm_close(struct dra300_pcm *p, int play_out_ms)
         dropped = drop_unsent(p);
     if (!p->broken && play_out_ms <= 0)
         complete_range(p, "close");   /* the play-out's last buffer ends the range by itself */
+    /* First as before 2026.12.19: a DSP that still plays gives the buffers back by itself. Paused with one in hand that is
+     * longer than its ring, it may keep that one, and the waits below then add 2 s of silence, e.g. where the music goes
+     * over from PCM to AAC units. Only a DSP that does not take the data goes on to what follows with a buffer out. */
+    if (!p->broken)
+        wait_all_back(p, CLOSE_BACK_MS);
     /* Pull mode: send PAUSE + FLUSH BEFORE waiting for stream buffers or calling dspipc_drain(),
      * so a full DSP input ring flushes and releases held buffers cleanly instead of hitting
      * dev-dspipc's 100 ms drain timeout (which can lock stream 0x22 in state 4 until reboot). */
