@@ -48,7 +48,7 @@ static void run_job() { void* (*f)(void*) = job_fn; if (f) { f(0); job_fn = 0; }
 struct Ecu { int addr; unsigned char ident[80]; unsigned char faults[400]; int nf; int mode; int latency; };
 enum { E_OK = 0, E_PENDING = 1, E_NRC = 2, E_LATE = 4, E_SILENT18 = 8, E_BUSY = 16, E_ODD_IDENT = 32, E_MOST = 64 };
 static Ecu car[64]; static int ncar;
-static struct { int refuse, net_off, no_registry, engine_testers, body_testers, error_if_absent, drop_after, drops, chunk, garbage; } sim;
+static struct { int refuse, net_off, no_registry, engine_testers, body_testers, error_if_absent, drop_after, drops, chunk, garbage, f2_deaf; } sim;
 struct Ev { long at; unsigned n; unsigned char b[1300]; };
 static Ev q[400]; static int qn; static unsigned char big[6000];
 static int conn, sock_id, opens, tester, registered, asked, bad_requests; static unsigned char inbuf[256]; static unsigned inn;
@@ -69,6 +69,7 @@ static void request(int model, const unsigned char* p, unsigned n) {
     if (!((n == 4 && p[2] == 0x1A && p[3] == 0x80) || (n == 6 && p[2] == 0x18 && p[3] == 2 && p[4] == 0xFF && p[5] == 0xFF)) || p[0] != tester || !registered) { ++bad_requests; return; }
     int a = p[1]; Ecu* e = ecu_at(a);
     int reach = is_ptcan(a) ? sim.engine_testers : sim.body_testers, bit = tester == 0xF7 ? 1 : tester == 0xFA ? 2 : tester == 0xF4 ? 4 : tester == 0xF2 ? 8 : tester == 0xF1 ? 16 : 0;
+    if (tester == 0xF2 && is_ptcan(a) && sim.f2_deaf > 0) { --sim.f2_deaf; return; }      /* первые запросы через F2 пропадают */
     if (!e || !(e->mode & E_MOST ? model == a : model == tester && (reach & bit))) { if (sim.error_if_absent) { r[0] = 0x20; r[1] = 0; answer(a, r, 2, t + 200, 0x0F); } return; }
     t += e->latency;
     if (e->mode & E_BUSY) for (int i = 1; i < 4; ++i) answer(a, r, 1, now_ms + i * 100 < t ? now_ms + i * 100 : t, 0x0B);
@@ -231,6 +232,8 @@ extern "C" int main2(int, char**) {
     e60(); sim.engine_testers = 0; scan(); CHECK(dg_route == 0xF7 && has(MODEL_STATUS, "Блоков: 23") && has(MODEL_HINT, "Блок двигателя не ответил"), "%X %s %s", dg_route, shown[MODEL_STATUS], shown[MODEL_HINT]);
     e60(); sim.engine_testers = 0; sim.body_testers = 4; scan(); CHECK(dg_route == 0xF4 && has(MODEL_STATUS, "Блоков: 23"), "%X %s", dg_route, shown[MODEL_STATUS]);
     e60(); sim.engine_testers = 8; sim.body_testers = 9; scan(); CHECK(dg_route == 0xF2 && has(MODEL_STATUS, "Блоков: 27"), "%X %s", dg_route, shown[MODEL_STATUS]);
+    e60(); sim.engine_testers = 8; sim.body_testers = 9; sim.f2_deaf = 9; logn = 0; scan(); CHECK(dg_route == 0xF2 && in_log("route: tester F2 again 3, 12: ") && !in_log("route: tester F2 again 4"), "F2 с третьего раза: %X", dg_route);
+    e60(); sim.engine_testers = 0; sim.body_testers = 1; logn = 0; { long t = scan(); CHECK(dg_route == 0xF7 && in_log("route: tester F2 again 4, 12: 0, 18: 0, 29: 0, 17: 0") && t < 90000, "F2 молчит: %X %d", dg_route, (int)t); }
     e60(); sim.engine_testers = 16; sim.body_testers = 31; scan(); CHECK(dg_route == 0xF1 && has(MODEL_STATUS, "Блоков: 27"), "%X %s", dg_route, shown[MODEL_STATUS]);
     out("   блоки MOST через их собственную модель\n");
     e60(); { static const int m[] = {0x62, 0x63, 0xA0, 0x37, 0x36}; for (int i = 0; i < 5; ++i) ecu_at(m[i])->mode = E_MOST; fault(ecu_at(0x63), 0xC57F, 0x64); logn = 0; } { long t = scan(); CHECK(has(MODEL_STATUS, "Блоков: 27, ошибок: 8") && in_log("ident by model 63"), "%s", shown[MODEL_STATUS]); out("   %s, %d с\n", shown[MODEL_STATUS], (int)(t / 1000)); }

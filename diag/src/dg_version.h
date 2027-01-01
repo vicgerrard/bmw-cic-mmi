@@ -1,4 +1,4 @@
-#define DG_VERSION "2026.12.23-2"
+#define DG_VERSION "2027.01.01-3"
 #ifndef DG_DIR
 #define DG_DIR "/mnt/hbdebug/diag"
 #endif

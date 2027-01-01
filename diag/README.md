@@ -6,9 +6,12 @@ faults, and one fault with its text and state. Russian when the CIC's menus are 
 
 - **Read only.** Two requests exist, `1A 80` and `18 02 FF FF` (`dg_request_ok` in `src/dg_moip.h`). No clearing.
 - **Only on a button press.** Nothing is sent at start, when a page opens, or in the background.
-- Status: stopped. In an E60 with a retrofitted CIC High (23 Dec 2026) the units on K-CAN answered; the engine, the gearbox
+- Status: an experiment. In an E60 with a retrofitted CIC High (23 Dec 2026) the units on K-CAN answered; the engine, the gearbox
   and the DSC did not, from any of the tester addresses tried, with the engine running. The gateway (KGM) probably does not
   pass the requests on; that was not measured on the bus.
+- Version -3 (1 Jan 2027, not in a car yet) asks the engine, the gearbox, the DSC and the fuel pump four times through
+  tester F2, which was asked only once before: josemalm32's cic-live-monitor reaches the engine that way on an E60 LCI
+  (its issue 46).
 
 | Path | |
 |---|---|

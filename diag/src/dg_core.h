@@ -255,6 +255,28 @@ static int dg_ident(unsigned addr, DgUnit* u, long wait, int own_model = 0) {
     if (r > 0 && u && !dg_parse_ident(u, dg_answer, (unsigned)r)) { u->diag = 0; u->var[0] = u->var[1] = '-'; u->var[2] = 0; }
     return r;
 }
+/* F2 is the tester of BMW's own remote diagnosis in the CIC, and on some E60s the only one the gateway lets through to
+ * PT-CAN. One unanswered request is not enough to say it does not: engine, gearbox, DSC and fuel pump are asked in turn,
+ * DG_F2_ROUNDS times. 1: the engine answered; 0: it did not (the others are in the log); DG_LOST, DG_CANCELLED. */
+enum { DG_F2_ROUNDS = 4, DG_F2_MS = 2000 };
+static int dg_f2_again() {
+    static const unsigned char kPt[] = {0x12, 0x18, 0x29, 0x17};
+    for (int round = 1; round <= DG_F2_ROUNDS; ++round) {
+        char t[120]; unsigned n = dg_put(t, 0, sizeof t, "route: tester F2 again ");
+        int engine = 0;
+        n = dg_put_int(t, n, sizeof t, round);
+        for (unsigned i = 0; i < sizeof kPt; ++i) {
+            int r = dg_ident(kPt[i], 0, DG_F2_MS);
+            if (r == DG_LOST || r == DG_CANCELLED) return r;
+            n = dg_put(t, n, sizeof t, ", "); n = dg_put_hex(t, n, sizeof t, kPt[i], 2);
+            n = dg_put(t, n, sizeof t, ": "); n = dg_put_int(t, n, sizeof t, r);
+            if (!i && r > 0) { engine = 1; break; }
+        }
+        dg_log(t);
+        if (engine) return 1;
+    }
+    return 0;
+}
 /* Find the tester. 0 and dg_moip open; or DG_* why not (DG_NO_ANSWER: the service works, no unit answered). */
 enum { DG_NO_ANSWER = -8 };
 static int dg_find_route(int* engine) {
@@ -282,6 +304,7 @@ static int dg_find_route(int* engine) {
             char t[60]; unsigned n = dg_put(t, 0, sizeof t, "route: tester ");
             n = dg_put_hex(t, n, sizeof t, kTesters[i], 2); n = dg_put(t, n, sizeof t, ", engine "); dg_put_int(t, n, sizeof t, dde); dg_log(t);
         }
+        if (dde == 0 && kTesters[i] == 0xF2 && best >= 0) dde = dg_f2_again();   /* a body unit answered: the service works */
         if (dde == DG_CANCELLED) { dg_close(&dg_moip); return dde; }
         if (dde > 0) { *engine = 1; dg_route = kTesters[i]; return 0; }
         if (dde == DG_LOST) why = DG_LOST;
